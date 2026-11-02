@@ -429,6 +429,35 @@ const DETECTORS = [
 
 const DETECT_PREFIX = 5000000;
 
+/* 行首的 Markdown 包裹（2026-11-02 用户实报：19 章 md 上传后整章错位）。
+ *
+ * 检测器只认「行首 + 可选 #」的标题，于是这些**常见 md 写法**整行不被识别：
+ *   **第1章 标题**   ← 加粗（网页转 md 最常见的产物）
+ *   > ## 第1章 标题  ← 引用块
+ *   <div align="center">第1章 标题</div>
+ * 一旦某章标题没被识别，它不会被报错，而是**连同正文和章末标记一起并入上一章** ——
+ * 用户看到「标题是第 x 章、正文却是第 x+1 章（末尾还带『（第x+1章 完）』）」，且全程无提示。
+ *
+ * 修法：把行首包裹**抹成等长空格**得到 probe，只用它做「定位」；正文仍从 raw 切片，
+ * 因此 m.index / lastIndex 与原文一一对应，切出来的内容一个字都不变。
+ * 只抹行首：正文中间的 **加粗** 不受影响（stripMarkdown 照常处理）。
+ * 刻意**不**包含 `- ` / `1. ` 列表符 —— 正文里的列表项（「- 第3章提到的…」）会被误判成标题。 */
+const MD_WRAP_RE = /^[^\S\n]*(?:(?:\*\*|__)|>[^\S\n]*|<[A-Za-z][^>\n]{0,60}>|[\u200B-\u200D\uFEFF])+/gm;
+const MD_WRAP_HINT = /^[^\S\n]*(?:\*\*|__|>[^\S\n]*|<[A-Za-z]|[\u200B-\u200D\uFEFF])/m;
+
+/** 剥掉标题候选两端的 md 包裹残留（`标题**` / `标题</div>`） */
+function stripMdWrap(s) {
+  return String(s == null ? '' : s)
+    .replace(/(?:\s*(?:\*\*|__)|\s*<\/?[A-Za-z][^>]*>)+\s*$/, '')
+    .trim();
+}
+
+/** 生成用于定位的等长副本：无包裹时直接返回原串（零拷贝） */
+function buildProbe(raw) {
+  if (!MD_WRAP_HINT.test(raw)) return raw;
+  return raw.replace(MD_WRAP_RE, (m) => ' '.repeat(m.length));
+}
+
 function scanDetectors(text) {
   let best = null;
   let bestCount = 0;
@@ -482,6 +511,8 @@ export function splitChapters(text, opts = {}) {
   const clean = opts.clean !== false;
   const cleanOpts = opts.cleanOpts || {};
   const raw = String(text == null ? '' : text).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  // 定位用副本（md 包裹抹成等长空格）；下面的 slice 一律取 raw，保证正文不受影响
+  const probe = buildProbe(raw);
 
   let patternId = opts.pattern || 'auto';
   let src;
@@ -500,7 +531,7 @@ export function splitChapters(text, opts = {}) {
   }
 
   if (patternId === 'auto') {
-    const best = detectBest(raw);
+    const best = detectBest(probe);
     if (!best) {
       const whole = clean ? cleanText(raw.trim(), cleanOpts) : raw.trim();
       if (!whole) return { chapters: [], detected: null };
@@ -553,8 +584,8 @@ export function splitChapters(text, opts = {}) {
   let first = false;
   let preamble = '';
 
-  while ((m = re.exec(raw)) !== null) {
-    const rest = (m[2] || '').trim();
+  while ((m = re.exec(probe)) !== null) {
+    const rest = stripMdWrap(m[2]);
     let title;
     let body;
     if (isLikelyTitle(rest)) {

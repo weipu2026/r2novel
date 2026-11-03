@@ -91,6 +91,16 @@ test/                   543 项单测（46 文件；index-shards.test.mjs = 分�
   `state.cur !== idx` 守卫在成功/失败两条路径都要有（防迟到渲染覆盖 + 写坏进度）
 - 失败章 `failedIdx` 不算「读到」：切后台不得把进度写成失败章 0%
 
+**书架状态与乐观更新（app.js）**
+- `loadShelf()` 的本地快照**只在 `books` 为空时**使用。快照永远比内存旧，无条件拿它当第一帧，
+  每个写操作（星标/置顶/读完/删除/批量/编辑章节/返回书架）都会先把界面倒回写之前；该次刷新
+  被并发刷新顶掉时更是永久不恢复（只能刷新页面）。`test/stale-state.test.mjs` 钉住这一行
+- 写操作**先本地改 + 同步 `local.setShelfCache`** 再发请求，失败回滚（`patchLocalBook`；
+  删除用 `dropLocalBook` + `restoreLocalBook` **原位**还原，补到末尾同样是「看起来不对」）。
+  `star`/`pinned`/`readDone` 属纯本地可判定字段，写成功后不必再拉整份 `/api/books`
+- 入口若要先取网络数据才开界面（编辑信息 / 编辑章节），先出表单或骨架再回填；迟到回填必须
+  过弹层世代号，且不得覆盖用户已经改过的输入
+
 **上传链路（upload/，2026-09-13 拆分后）**
 - 上传会话冻结三件套：`session.isBusy()` 拦换文件/粘贴/拖入（handleFiles 拒绝时必须复位
   `els.upFile.value=''`，否则同文件不再触发 change）；onConfirm 快照 `session` 全程透传；

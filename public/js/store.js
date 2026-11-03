@@ -276,6 +276,29 @@ export const local = {
   },
 };
 
+/** 乐观更新：把 patch 就地应用到内存里的书对象，返回**可回滚的原值**。
+ *
+ *  为什么需要它（2026-11-03 用户实报「星标有时得刷新才显示」）：
+ *  `safePatch` 在 PATCH 成功后调 `loadShelf()`，而 `loadShelf()` 无参时**先用本地快照渲染**
+ *  （打开提速的设计），再去拉网络。快照是上一次刷新成功时写的，星标/置顶在里面还是旧值 ——
+ *  于是「点了星标 → 界面先把星标抹掉 → 网络回来才补上」，慢网下这段窗口能长达数秒；
+ *  若这次刷新又被并发调用顶掉（seq 丢弃分支直接 return，不再重绘），星标就一直不出现。
+ *  修法是把状态**先改在本地**（连快照一起），网络只用于事后校正。
+ *
+ *  @param {Array} list  书架数组（就地修改元素，调用方随后 renderShelf）
+ *  @param {string} id   书 id
+ *  @param {object} patch 要应用的字段
+ *  @returns {object|null} 原字段副本，用于回滚；书不在 list 里时返回 null（无本地态可改）
+ */
+export function patchLocalBook(list, id, patch) {
+  const b = (list || []).find((x) => x && x.id === id);
+  if (!b || !patch) return null;
+  const backup = {};
+  for (const k of Object.keys(patch)) backup[k] = b[k];
+  Object.assign(b, patch);
+  return backup;
+}
+
 export function fmtWords(n) {
   if (!n) return '0 字';
   return n >= 10000 ? (n / 10000).toFixed(n >= 100000 ? 0 : 1) + ' 万字' : n + ' 字';

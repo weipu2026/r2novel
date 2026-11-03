@@ -1,5 +1,5 @@
 /* app.js — 登录 / 书架（分类·批量·标签·诊断）/ 回收站 / 阅读入口；上传域见 upload/ */
-import { api, local, fmtWords, ApiError } from './store.js';
+import { api, local, fmtWords, patchLocalBook, ApiError } from './store.js';
 import { BATCH_BOOKS_MAX, TRASH_DAYS, READ_DONE_RATIO, TAG_MAX } from './shared-const.js';
 import { offline } from './offline.js';
 import { bindBusy, bindToast, busy, busyDone, toast } from './ui.js';
@@ -92,18 +92,44 @@ function ensureUpload() {
   return upP;
 }
 
+/** 预热上传域：把「第一次点上传才现拉模块」的等待提前到用户还没点的时候。
+ *
+ *  这是代码分割的代价（首屏 22→10 个模块，上传那 ≈76 KB 挪到了点击之后）。分割是对的，
+ *  但「点一下、界面几秒没反应」是纯粹的感知损失 —— 用户实报的正是这条。
+ *  三个触发点，成本递增：
+ *    ① 指针移入 / 键盘聚焦按钮（意图最强，命中率最高，几乎不浪费流量）；
+ *    ② 登录进书架后的空闲时段（首屏渲染与网络都闲下来才拉，不抢首屏带宽）；
+ *    ③ 点击时 ensureUpload() 自己兜底（前两个都没命中，例如首次访问直接点）。
+ *  ensureUpload 自带 Promise 去重，重复触发不会重复下载。
+ *  失败静默：预热不该产生任何错误提示，真正点击时 lazyOpen 会给出可见的失败反馈。 */
+function warmUpload() {
+  ensureUpload().catch(() => {});
+}
+
+/** 空闲回调：不支持 requestIdleCallback 的浏览器退回固定延时（Safari 旧版） */
+function onIdle(fn, timeout) {
+  if (typeof requestIdleCallback === 'function') requestIdleCallback(fn, { timeout });
+  else setTimeout(fn, timeout);
+}
+
 /** 懒加载入口的统一形状：取号 → await 模块 → 比对令牌 → 执行。
  *  btn 给了顺手做忙态：模块 ≈110 KB，弱网下 1–3 秒毫无反馈 ＝ 用户以为没点上，于是再点一次。 */
 function lazyOpen(btn, errMsg, run) {
   const t = viewSeq;
+  let origLabel = '';
   if (btn) {
     btn.disabled = true;
     btn.setAttribute('aria-busy', 'true');
+    // 可见反馈：CSS 里没有 [aria-busy] 样式，只变灰等于「点了没反应」。
+    // 文案换成「载入中…」，done() 用进来时存的原文还原（不硬编码按钮文字）。
+    origLabel = btn.textContent;
+    btn.textContent = '载入中…';
   }
   const done = () => {
     if (!btn) return;
     btn.disabled = false;
     btn.removeAttribute('aria-busy');
+    if (origLabel) btn.textContent = origLabel;
   };
   ensureUpload()
     .then((m) => {
@@ -121,7 +147,14 @@ function openUploadLazy(btn) {
   lazyOpen(btn || els.uploadBtn, '上传模块加载失败，请检查网络后重试', (m) => m.openUpload());
 }
 function openChapterEditorLazy(b) {
-  lazyOpen(null, '编辑模块加载失败，请检查网络后重试', (m) => m.openChapterEditor(b));
+  // openChapterEditor 现在是 async（内部才 import editor.js，见 upload/index.js）：
+  // 不接住这个 Promise 的话，编辑器模块下载失败会变成 unhandledRejection —— 界面毫无反应。
+  lazyOpen(null, '编辑模块加载失败，请检查网络后重试', (m) => {
+    m.openChapterEditor(b).catch((e) => {
+      console.error('[editor] 模块加载失败', e);
+      toast('章节编辑模块加载失败，请检查网络后重试', 3000);
+    });
+  });
 }
 function rewashConfirmLazy(b) {
   lazyOpen(null, '清洗模块加载失败，请检查网络后重试', (m) => m.rewashConfirm(b));
@@ -260,6 +293,10 @@ export function init() {
   // 书架事件
   els.login.addEventListener('submit', doLogin);
   els.uploadBtn.addEventListener('click', () => openUploadLazy());
+  // 预热（见 warmUpload 注释）：意图一出现就提前拉模块。once 只对单个监听器生效，
+  // 两个监听器各触发一次也无妨 —— ensureUpload 内部有 Promise 去重。
+  els.uploadBtn.addEventListener('pointerenter', warmUpload, { once: true, passive: true });
+  els.uploadBtn.addEventListener('focus', warmUpload, { once: true });
   els.moreBtn.addEventListener('click', openMoreSheet);
   // 视口变化时操作单还开着 → 重新贴回触发按钮（否则它会停在旧坐标上）
   window.addEventListener('resize', () => {
@@ -362,6 +399,9 @@ async function boot() {
     if (!inOtherView) showView('shelf');
     await loadShelf(data);
     refreshPresetTags(); // 已确认登录 → 云端标签覆盖本地快照（打新标签/治理后 chips 跟进）
+    // 已登录、书架已出图：空闲时预热上传域（见 warmUpload 注释）。
+    // 放在登录校验成功之后而不是 init 里 —— 登录页拉那 ≈76 KB 纯属浪费流量。
+    onIdle(warmUpload, 4000);
   } catch (e) {
     // #145 R10：窗口内世代已推进 → 本次失败不再收敛。推进来自「新会话刚登录成功」时，这里再走
     // 一遍 finishLogout 会把人踢回登录页（doLogin 已 showView('shelf') 并正在 loadShelf）；来自
@@ -1223,12 +1263,28 @@ function closeSheet() {
 }
 
 async function safePatch(id, patch) {
+  // 乐观更新（2026-11-03）：先把状态改在本地并同步快照，再发请求。
+  // 不这么做的话，下面的 loadShelf() 会**先用旧快照渲染**（快照里星标/置顶还是旧值），
+  // 慢网下表现为「点了星标先消失、过几秒才回来」；若该次刷新被并发刷新顶掉（seq 丢弃分支
+  // 直接 return、不再重绘），星标就一直是没点上的样子 —— 用户只能刷新页面才看到。
+  const backup = patchLocalBook(books, id, patch);
+  if (backup) {
+    local.setShelfCache(books); // 快照必须同步：否则 loadShelf 的快照渲染又把旧值画回来
+    renderShelf();
+  }
   try {
     await api.patchBook(id, patch);
     await loadShelf();
     if (patch.pinned !== undefined) toast(patch.pinned ? '已置顶' : '已取消置顶', 1400);
     if (patch.star !== undefined) toast(patch.star ? '已加星标' : '已取消星标', 1400);
   } catch (e) {
+    // 失败回滚：本地已经先展示了成功态，不还原就会「界面说加上了、服务端其实没加成」，
+    // 下次刷新又消失。回滚同样要写快照，否则快照留着错误值。
+    if (backup) {
+      patchLocalBook(books, id, backup);
+      local.setShelfCache(books);
+      renderShelf();
+    }
     if (handleAuth(e)) return; // 会话过期：收敛到登录页，别把 401 报成「操作失败」让用户白重试
     toast('操作失败：' + (e.message || e), 2500);
   }

@@ -18,7 +18,14 @@ import * as upSession from './session.js';
 
 export { openUpload } from './files.js';
 export { rewashConfirm } from './rewash.js';
-export { openChapterEditor } from './editor.js';
+
+/** 章节编辑器 21.4 KB，是上传域首包里最大的一块，而它只有「点某本书 → 编辑章节」才用。
+ *  原先写成 `export { openChapterEditor } from './editor.js'` 静态 re-export，会把它
+ *  拖进**每一次**点「上传」的下载里（首包 ≈76 KB 中占 1/4 强）。改成真正调用时才拉。
+ *  调用方（app.js openChapterEditorLazy）必须接住这个 Promise。 */
+export async function openChapterEditor(b) {
+  return (await import('./editor.js')).openChapterEditor(b);
+}
 
 /** app.init 调用一次：注入宿主能力 + 绑定上传页事件。重复调用只刷新宿主能力，绝不重复绑事件 */
 let _bound = false;

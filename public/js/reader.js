@@ -120,7 +120,9 @@ export function bindReader(root, navCb) {
       // 写入路径失效。少这一次保存，丢的不是「8 秒的滚动量」，而是**最后一次节流保存之后的
       // 全部位置**：翻到新章后 8 秒内滚到 90% 就点返回，云端仍是「本章 0%」。
       saveProgress();
-      if (onNav) onNav();
+      // 带上书 id：宿主据此把刚落盘的本地进度合并进书架并立即重绘（见 app.js syncLocalProg），
+      // 不用等 /api/books 往返就能看到「继续阅读」位置前进。
+      if (onNav) onNav(state.book ? state.book.id : '');
     }
     else if (act === 'pref') togglePref();
     else if (act === 'prefClose') closePref();
@@ -218,6 +220,14 @@ export function closeReader() {
 export async function openBook(id) {
   const seq = ++openSeq;
   expiredOnce = false; // #145 R13：进入阅读器＝一次新的会话尝试 → 重新武装 401 收敛（见 sessionExpired）
+  // 并行取「书目」与「进度」（2026-11-03 全站审计）：两者互不依赖，串行等于白多一个往返
+  // （移动网络 200–600ms），而这段时间用户盯着的是书架 —— 阅读页还没揭，点完书卡像「没反应」。
+  // 重试语义保持不变：第一次失败再试一次，两次都失败才算「读到 null」（→ failed 基线，拦下写）。
+  // 注意：这里 catch 成 null 而非抛出 —— 401 的收敛由下面的 meta 请求负责（meta 先 await），
+  // 这条支路即使拿到 401 也只是「基线未知」，不会把用户踢出去两次。
+  const progP = api
+    .getProgressStrict(id)
+    .catch(() => api.getProgressStrict(id).catch(() => null));
   let meta;
   try {
     meta = await api.bookMeta(id);
@@ -246,11 +256,9 @@ export async function openBook(id) {
   }
   // 严格版（不吞错）：读不到 与 服务端「没有进度」必须分开——OCC 基线只能来自「真的读到了」，
   // 把读失败当成「服务端没有进度」会让这台设备的首次写入被服务端判成「拿旧认知来写」永久拒掉。
-  // 网络抖动先重试一次；两次都失败则置 failed 基线（drainProgress 会拦下云端写，见下），
-  // 绝不降级成「无基线写」——那是无条件覆盖，等于 #138 修的跨设备覆盖从读失败侧面绕回来
-  //（2026-10-01 审计实锤）。转前台时 onVis → syncFromServer 会重读并补上基线。
-  let sp = await api.getProgressStrict(id).catch(() => null);
-  if (!sp) sp = await api.getProgressStrict(id).catch(() => null);
+  // 请求在函数入口就已经发出（与 meta 并行），这里只剩等待；失败语义与重试次数不变。
+  // 两次都失败则置 failed 基线（drainProgress 会拦下云端写，见下），绝不降级成「无基线写」。
+  const sp = await progP;
   if (seq !== openSeq) return; // 进度请求等待期间已切书/已关闭：整次打开作废（state 尚未落，无需清理）
   // 语义单点：读失败 → failed 基线（known:false）；读到（哪怕只是 EMPTY_PROG）→ known 基线
   progBase = sp ? progBaseline(id, sp) : { id, at: 0, known: false, failed: true };
@@ -299,6 +307,15 @@ async function renderChapter(idx, restoreRatio) {
   updateProgressLine(); // 章号此刻已定，成功/失败两路都该反映当前位置
   els.art.innerHTML = '';
   const ch = state.chapters[idx];
+  // 未命中内存缓存时先摆一句「正在载入…」（2026-11-03 全站审计）：正文区上面已经清空，
+  // 旧实现在这个往返里就是一块空白 —— 只预取了下一章，往回翻 / 跳章 / 弱网都会命中这条路径，
+  // 用户看到的是「点了目录，屏幕白了一下」而不是「在加载」。命中缓存时不插，避免闪一下。
+  if (!state.cache.has(book.id + '#' + ch.key)) {
+    const wait = document.createElement('p');
+    wait.className = 'muted ch-loading';
+    wait.textContent = '正在载入本章…';
+    els.art.replaceChildren(wait);
+  }
   let text;
   try {
     text = await loadChapter(idx);

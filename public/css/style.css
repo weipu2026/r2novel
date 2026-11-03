@@ -494,6 +494,12 @@ li.pv-add .pv-btn { width: 100%; text-align: center; color: var(--accent); borde
   padding: 48px 0; margin: 0; font-size: .92em;
 }
 #readArt .ch-retry:hover { opacity: 1; }
+/* 翻章等待占位：正文区已清空、正文还没到（往回翻/跳章/弱网）。不占满整屏，
+   只给一点垂直留白，让「正在载入」出现在视线起点，而不是一块纯白。 */
+#readArt .ch-loading {
+  text-align: center; text-indent: 0; opacity: .55;
+  padding: 64px 0 0; margin: 0; font-size: .92em;
+}
 
 /* 工具栏常驻（手机端也不再隐藏）。
    历史决策：曾做「轻点正文隐藏/唤出」的沉浸模式，但 .read-top/.read-bar 是

@@ -299,6 +299,30 @@ export function patchLocalBook(list, id, patch) {
   return backup;
 }
 
+/** 乐观移除：把一本书从内存书架里摘掉，返回**可按原位放回**的快照。
+ *
+ *  与 patchLocalBook 同一类问题（2026-11-03 全站审计）：删除成功后调 `loadShelf()`，
+ *  而它无参时会先用本地快照渲染 —— 快照里这本书还在，于是「已移入回收站」的 toast 弹出来了，
+ *  书卡却还挂在架子上，等网络回来才消失；慢网下用户会以为没删掉而再点一次。
+ *  修法是先摘掉、失败再原位放回（不是 push 到末尾：位置变了同样是「看起来不对」）。
+ *
+ *  @returns {{index:number, book:object}|null} 书不在列表里时返回 null
+ */
+export function dropLocalBook(list, id) {
+  const i = (list || []).findIndex((x) => x && x.id === id);
+  if (i < 0) return null;
+  const [book] = list.splice(i, 1);
+  return { index: i, book };
+}
+
+/** dropLocalBook 的逆操作：原位放回。已经存在同 id（并发的刷新已经把它带回来了）则不重复插入。 */
+export function restoreLocalBook(list, snap) {
+  if (!list || !snap || !snap.book) return false;
+  if (list.some((x) => x && x.id === snap.book.id)) return false;
+  list.splice(Math.min(Math.max(0, snap.index | 0), list.length), 0, snap.book);
+  return true;
+}
+
 export function fmtWords(n) {
   if (!n) return '0 字';
   return n >= 10000 ? (n / 10000).toFixed(n >= 100000 ? 0 : 1) + ' 万字' : n + ' 字';

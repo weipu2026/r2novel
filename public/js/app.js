@@ -1,5 +1,5 @@
 /* app.js — 登录 / 书架（分类·批量·标签·诊断）/ 回收站 / 阅读入口；上传域见 upload/ */
-import { api, local, fmtWords, patchLocalBook, ApiError } from './store.js';
+import { api, local, fmtWords, patchLocalBook, dropLocalBook, restoreLocalBook, ApiError } from './store.js';
 import { BATCH_BOOKS_MAX, TRASH_DAYS, READ_DONE_RATIO, TAG_MAX } from './shared-const.js';
 import { offline } from './offline.js';
 import { bindBusy, bindToast, busy, busyDone, toast } from './ui.js';
@@ -104,6 +104,16 @@ function ensureUpload() {
  *  失败静默：预热不该产生任何错误提示，真正点击时 lazyOpen 会给出可见的失败反馈。 */
 function warmUpload() {
   ensureUpload().catch(() => {});
+}
+
+/** 预热阅读器：与上传域同一个问题、同一套解法。
+ *  首屏代码分割后，第一次点开一本书要现拉 reader.js（≈53 KB，弱网 1–3 秒）——
+ *  页面注释里原本就写着「这段时间绝不能先把阅读页揭出来」，说明白屏窗口是已知代价。
+ *  把下载提前到「指针移入书卡 / 键盘聚焦书卡」的时刻，点击时通常已就绪；
+ *  登录进书架后空闲再兜底一次（书库多时用户总要读一本）。
+ *  失败静默：真正打开时 openRead 会给可见的错误反馈。 */
+function warmReader() {
+  ensureReader().catch(() => {});
 }
 
 /** 空闲回调：不支持 requestIdleCallback 的浏览器退回固定延时（Safari 旧版） */
@@ -348,14 +358,32 @@ export function init() {
   boot().catch((e) => console.error('boot 异常', e)); // 预设标签的云端刷新挪进 boot 登录校验成功之后（登录前调用必 401，白费一个请求）
 }
 
-function onNavBack() {
+function onNavBack(id) {
   // 先关掉阅读器再切视图：closeReader 清掉 state.book，让它挂在 document / window 上的
   // visibilitychange 与 pagehide 监听彻底停写。漏掉这一步 → 返回书架后切后台仍会写进度，
   // 且比例读的是已 display:none 的正文区（scrollHeight 与 clientHeight 同为 0），
   // 把云端「末章 + 读完比例」覆盖成「末章 0%」。
   closeReaderIfLoaded();
   showView('shelf');
+  // 阅读器在返回前刚把进度落盘（reader.js 的「出口落盘」），同时写了本地镜像。
+  // 先把镜像合并进内存书架并重绘：继续阅读卡与「第 N 章」角标立刻就是新位置，
+  // 不必等 /api/books 往返 —— 旧实现这段窗口里显示的是上一次刷新的位置，
+  // 用户会觉得「读了半天，进度没动」。随后的 loadShelf() 只做多设备校正。
+  syncLocalProg(id);
   loadShelf().catch(() => {});
+}
+
+/** 把本地进度镜像合并进内存书架（只前进、不回退），并立即重绘。
+ *  服务端镜像（b.prog）可能比本地旧：index 的进度写放大被刻意压过，章内滚动不实时回写。 */
+function syncLocalProg(id) {
+  if (!id) return;
+  const p = local.getProg(id);
+  const b = books.find((x) => x && x.id === id);
+  if (!p || !b || !p.updatedAt) return;
+  if (b.prog && (b.prog.updatedAt || 0) >= p.updatedAt) return; // 服务端更新：别用本地覆盖
+  b.prog = { ch: p.ch, ratio: p.ratio, updatedAt: p.updatedAt };
+  local.setShelfCache(books);
+  renderShelf();
 }
 
 async function boot() {
@@ -402,6 +430,8 @@ async function boot() {
     // 已登录、书架已出图：空闲时预热上传域（见 warmUpload 注释）。
     // 放在登录校验成功之后而不是 init 里 —— 登录页拉那 ≈76 KB 纯属浪费流量。
     onIdle(warmUpload, 4000);
+    // 阅读器再晚一点（7s）：书架数据与上传域都就位后才抢带宽；它只预取，不揭阅读页。
+    onIdle(warmReader, 7000);
   } catch (e) {
     // #145 R10：窗口内世代已推进 → 本次失败不再收敛。推进来自「新会话刚登录成功」时，这里再走
     // 一遍 finishLogout 会把人踢回登录页（doLogin 已 showView('shelf') 并正在 loadShelf）；来自
@@ -586,8 +616,14 @@ let shelfSeq = 0; // 并发去重：只应用最后一次 loadShelf 的结果，
 async function loadShelf(data) {
   const seq = ++shelfSeq;
   if (!data) {
-    // 打开提速：先用本地快照渲染上次的书架（打开即有内容），网络刷新后覆盖
-    const snap = local.getShelfCache();
+    // 打开提速：先用本地快照渲染上次的书架（打开即有内容），网络刷新后覆盖。
+    // ⚠️ 只在**内存里还没有书架**时用快照（2026-11-03 全站审计）：快照是「上一次刷新成功时」
+    // 写的，它永远不比内存里的 books 新。而所有写操作（星标/置顶/删除/标记读完/批量/编辑章节）
+    // 之后都会调 loadShelf() —— 旧实现无条件用快照覆盖 books 并重绘，于是每次写操作都先把
+    // 界面倒回「写之前」的样子，等网络回来再改回来：删除的书卡闪现、已读完角标先消失、
+    // 继续阅读位置后退……这类「点了又变回去」全部来自这一行。内存里已有数据时直接跳过，
+    // 老代码里给星标单独打的补丁（safePatch 里同步写快照）也就不再是唯一防线。
+    const snap = books.length ? null : local.getShelfCache();
     if (snap) {
       books = snap.books;
       tagCache = null;
@@ -1093,6 +1129,10 @@ function makeCard(b) {
     });
     c.appendChild(more);
     c.addEventListener('click', () => openRead(b.id, c));
+    // 预热阅读器（见 warmReader）：意图出现就预取 53 KB，别等点了才现拉。
+    // 每次重绘都会新建卡片节点，所以不需要 once；ensureReader 内部 Promise 去重。
+    c.addEventListener('pointerenter', warmReader, { passive: true });
+    c.addEventListener('focus', warmReader);
   }
   // div 卡片的键盘可达性（原 <button> 自带，改 div 后补上）：Enter/Space 触发与点击一致。
   // 只在本体聚焦时响应（e.target !== c 的按键属于卡内 ⋯ 按钮，由它自己处理）。
@@ -1193,11 +1233,23 @@ function openSheet(b, anchor) {
       danger: true,
       act: async () => {
         if (await confirmModal(`把《${b.title}》移入回收站？${trashDays} 天内可恢复。`)) {
+          // 乐观移除（2026-11-03 全站审计）：旧实现是「请求成功 → toast → loadShelf()」，
+          // 而 loadShelf() 无参时先用旧快照渲染 —— 快照里这本书还在，于是「已移入回收站」的
+          // 提示弹出来了、书卡却仍挂在架子上，慢网下用户会以为没删掉而再点一次。
+          // 现在先摘卡再发请求，失败原位放回（位置不变，不是补到末尾）。
+          const dropped = dropLocalBook(books, b.id);
+          if (dropped) {
+            local.setShelfCache(books);
+            renderShelf();
+          }
           try {
             await api.deleteBook(b.id);
             toast('已移入回收站', 1600);
-            await loadShelf();
           } catch (e) {
+            if (restoreLocalBook(books, dropped)) {
+              local.setShelfCache(books);
+              renderShelf();
+            }
             if (handleAuth(e)) return; // #145 P2-4：会话失效后重试永远失败，别弹误导性业务 toast
             toast('删除失败：' + (e.message || e), 2500);
           }
@@ -1262,19 +1314,29 @@ function closeSheet() {
   els.sheet.classList.add('hidden');
 }
 
+/** 纯本地可判定的 PATCH 字段：服务端只是把布尔值存下来，没有需要回读的派生数据。
+ *  这类写成功后不必再拉一次 /api/books（整份书目 JSON，书多时几百 KB）—— 后者是
+ *  「点个星标等一秒」的主要成本之一。其余字段（书名/作者/标签/备注/完结）仍走 loadShelf
+ *  校正：它们影响标签云计数、预设 chips 与筛选项，交给服务端真值更稳。 */
+const LOCAL_ONLY_PATCH = new Set(['star', 'pinned']);
+
 async function safePatch(id, patch) {
+  const localOnly = Object.keys(patch).every((k) => LOCAL_ONLY_PATCH.has(k));
   // 乐观更新（2026-11-03）：先把状态改在本地并同步快照，再发请求。
   // 不这么做的话，下面的 loadShelf() 会**先用旧快照渲染**（快照里星标/置顶还是旧值），
   // 慢网下表现为「点了星标先消失、过几秒才回来」；若该次刷新被并发刷新顶掉（seq 丢弃分支
   // 直接 return、不再重绘），星标就一直是没点上的样子 —— 用户只能刷新页面才看到。
-  const backup = patchLocalBook(books, id, patch);
+  // updatedAt 服务端会在这条 PATCH 里刷新；本地一并改掉，按「最近更新」排序时才不会
+  // 因为跳过了刷新而停在旧位置。
+  const backup = patchLocalBook(books, id, localOnly ? { ...patch, updatedAt: Date.now() } : patch);
   if (backup) {
     local.setShelfCache(books); // 快照必须同步：否则 loadShelf 的快照渲染又把旧值画回来
     renderShelf();
   }
   try {
     await api.patchBook(id, patch);
-    await loadShelf();
+    if (!localOnly) await loadShelf();
+    else if (backup) local.setShelfCache(books); // 本地已改 updatedAt，快照跟上
     if (patch.pinned !== undefined) toast(patch.pinned ? '已置顶' : '已取消置顶', 1400);
     if (patch.star !== undefined) toast(patch.star ? '已加星标' : '已取消星标', 1400);
   } catch (e) {
@@ -1298,48 +1360,43 @@ async function safePatch(id, patch) {
  * ——标错过一次永远摘不掉。用 null 而不是省略字段：JSON.stringify 会把 undefined 键整个丢掉，
  * 服务端看到的是「没这个字段」= 什么都不做；而 false 的语义是「强制未读完」，与「没标过」不同。 */
 async function markReadDone(b, done) {
+  // 乐观更新（与 safePatch 同一配方，2026-11-03 全站审计）：readState 完全由客户端按
+  // readDone + prog 判定，服务端只存这个布尔值（null = 清除），没有需要回读的派生数据。
+  // 旧实现等 loadShelf() 回来才改角标，中间还会先被旧快照画回去 —— 「标了读完，角标没变」
+  // 直到那次刷新成功为止。本地先改 + 不同步整份书架，两点一起省掉。
+  // 注意 null 的落地形式：本地置 undefined（等价于「没这个字段」= 回落自动判定），
+  // 这样卡片菜单里的「恢复自动判定」不会因为本地留着 null 而一直显示。
+  const backup = patchLocalBook(books, b.id, { readDone: done === null ? undefined : done, updatedAt: Date.now() });
+  if (backup) {
+    local.setShelfCache(books);
+    renderShelf();
+  }
   try {
     await api.patchBook(b.id, { readDone: done });
-    await loadShelf();
+    if (backup) local.setShelfCache(books);
     toast(done === null ? '已恢复自动判定' : done ? '已标记为读完' : '已取消「已读完」标记', 1600);
   } catch (e) {
+    if (backup) {
+      patchLocalBook(books, b.id, backup);
+      local.setShelfCache(books);
+      renderShelf();
+    }
     if (handleAuth(e)) return;
     toast('操作失败：' + (e.message || e), 2500);
   }
 }
 
 /* ---------- 编辑信息模态 ---------- */
+/** 编辑信息：**先画表单、再补备注**（2026-11-03 全站审计）。
+ *  旧实现要等 bookMeta 回来才 openModal —— 点完「编辑信息」，操作单收起、屏幕没有任何变化，
+ *  慢网下这段空白能到一秒以上，用户以为没点中又点一次（还会叠成两次请求）。
+ *  书名/作者/标签/完结本来就在 books 里，只有「备注」需要单独拉（它不在书架索引里）。
+ *  所以：本地数据先把表单摆出来，备注框临时禁用并标注「载入中…」，拿到后回填并解锁。
+ *  M7 语义不变：meta 没拉到就**不提交** note（提交空串会抹掉服务端真备注）。 */
 async function openEditModal(b) {
   refreshPresetTags(); // 打开弹层顺带后台刷新可选标签（快照先显示，与进上传页同款逻辑）
-  // L12 弹层世代令牌：**入口就抢占**（++ 而不是只读当前值）才能实现「最后一次点击获胜」。
-  // 只读当前值的话，两次 openEditModal 会拿到同一个号，变成「谁先返回谁赢」——第一个点的那次
-  // 若网络更快就先渲染，用户最后一次点的书反而被丢掉。⚠️ 与 openChapterEditor 写法不同：
-  // 那边必须**在 openModal 之后**取号（openModal 自己会推进 modalSeq，见其注释），本函数则在
-  // openModal **之前**用号，两者不可互换。
-  const seq = ++modalSeq;
-  let note = '';
-  let finished = !!b.finished;
   let metaLoaded = false; // M7：拉取失败时下面必须**省略** note 字段（否则保存即清空服务端的真备注）
-  try {
-    const meta = await api.bookMeta(b.id);
-    if (meta) {
-      note = meta.note || '';
-      if (typeof meta.finished === 'boolean') finished = meta.finished;
-      metaLoaded = true;
-    }
-  } catch (e) {
-    // #144 P3：401 必须进统一出口（handleAuth → finishLogout）——原实现把一切吞掉，
-    // 会话过期后弹层照常打开，用户填完保存才发现全部失败。其余错误维持原语义：
-    // 备注框留空但**禁写**（见 metaLoaded 分支）——不提交 ≠ 清空。
-    if (e instanceof ApiError && e.status === 401) {
-      handleAuth(e);
-      return;
-    }
-  }
-  // 元信息是 RTT 之后才到的：期间用户可能已点了另一本书（或关掉了弹层）。没有这道闸门时，
-  // 迟到的响应会直接 openModal 覆盖已显示的表单——用户看着甲书的表单，但他最后点的是乙；
-  // 已经填到一半的内容会被整片冲掉。这里作废本次即可（乙那次会自己渲染出来）。
-  if (seq !== modalSeq) return;
+  const finished0 = !!b.finished;
   openModal(`
     <h3>编辑信息</h3>
     <p class="modal-sub">《${esc(b.title)}》 · ${b.chapterCount || 0} 章</p>
@@ -1348,18 +1405,49 @@ async function openEditModal(b) {
     <div class="m-field"><label for="mdTags">标签（逗号分隔，可点选）</label><input id="mdTags" value="${esc((b.tags || []).join(', '))}">
       <div id="mdTagChips" class="tag-chips"></div>
     </div>
-    <div class="m-field"><label class="finish-row"><span>已完结</span><input type="checkbox" id="mdFinished" ${finished ? 'checked' : ''}></label></div>
-    <div class="m-field"><label for="mdNote">备注</label><input id="mdNote" value="${esc(note)}" placeholder="${metaLoaded ? '这本书的备注（个人备忘）' : '备注加载失败，本次保存不会改动备注'}"${metaLoaded ? '' : ' disabled'}></div>
+    <div class="m-field"><label class="finish-row"><span>已完结</span><input type="checkbox" id="mdFinished" ${finished0 ? 'checked' : ''}></label></div>
+    <div class="m-field"><label for="mdNote">备注</label><input id="mdNote" value="" placeholder="备注载入中…" disabled></div>
     <div class="m-acts">
       <button class="ghost" id="mdCancel" type="button">取消</button>
       <button class="primary" id="mdOk" type="button">保存</button>
     </div>`);
+  // ⚠️ 世代必须在 openModal **之后**取：openModal 自己会推进 modalSeq。用来判「这次回填还属于
+  // 当前这个弹层吗」—— 迟到的备注不得写进用户已经换掉/关掉的那张表单（甲书备注写进乙书表单）。
+  const gen = modalSeq;
   // 可选标签 chips：点选 toggle 写回输入框，高亮跟随输入值（该书已打的标签一眼可见）
   const mdTags = $('#mdTags', els.modalBox);
   const mdChips = $('#mdTagChips', els.modalBox);
   const syncMdChips = () => syncChipsOn(mdChips, mdTags);
   renderTagPickChips(mdChips, mdTags, syncMdChips);
   syncMdChips();
+  // 备注异步回填：不 await，表单已经在用户手里了
+  api
+    .bookMeta(b.id)
+    .then((meta) => {
+      if (gen !== modalSeq) return; // 弹层已关/已换书：本次回填作废
+      if (!meta) return;
+      metaLoaded = true;
+      const noteEl = $('#mdNote', els.modalBox);
+      if (noteEl) {
+        noteEl.value = meta.note || '';
+        noteEl.disabled = false;
+        noteEl.placeholder = '这本书的备注（个人备忘）';
+      }
+      // 完结状态：本地 books 可能落后于服务端。只在用户还没动过勾选框时纠正 ——
+      // 用户刚点的勾不能被一次迟到的服务端值悄悄改掉。
+      const finEl = $('#mdFinished', els.modalBox);
+      if (finEl && typeof meta.finished === 'boolean' && finEl.checked === finished0) finEl.checked = meta.finished;
+    })
+    .catch((e) => {
+      if (gen !== modalSeq) return;
+      // #144 P3：401 必须进统一出口（handleAuth → finishLogout）—— 否则用户填完保存才发现全失败
+      if (e instanceof ApiError && e.status === 401) {
+        handleAuth(e);
+        return;
+      }
+      const noteEl = $('#mdNote', els.modalBox);
+      if (noteEl) noteEl.placeholder = '备注加载失败，本次保存不会改动备注';
+    });
   $('#mdCancel', els.modalBox).addEventListener('click', closeModal);
   $('#mdOk', els.modalBox).addEventListener('click', async () => {
     const rawTags = parseTagInput(mdTags.value);

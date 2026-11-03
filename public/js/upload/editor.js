@@ -63,13 +63,25 @@ function ceStatRefresh(gen) {
 }
 
 export async function openChapterEditor(b) {
-  // 入口抢占世代：bookMeta 是 RTT，这期间 openModal 还没调用、遮罩没出现，界面毫无反馈，
-  // 用户很容易以为没点中而再点一次 → 两次 meta 回来各开一次弹层。抢占后「最后一次点击获胜」。
-  const seq = host().modalTake();
+  // 入口抢占世代：bookMeta 是 RTT，这期间界面毫无反馈，用户很容易以为没点中而再点一次 →
+  // 两次 meta 回来各开一次弹层。抢占后「最后一次点击获胜」。
+  host().modalTake();
+  // 先摆一个「正在载入章表…」的骨架（2026-11-03 全站审计）：章表是整本书的全部章节标题，
+  // 千章书就是几十到几百 KB —— 旧实现在这个往返里什么都不显示，点完「编辑章节」像没反应。
+  // 骨架也顺带把遮罩立起来，避免用户在等待期间又去点卡片（会跟这次打开抢视图）。
+  host().openModal(`
+    <div>
+      <h3>编辑章节</h3>
+      <p class="modal-sub">正在载入章表…</p>
+    </div>`);
+  // ⚠️ 世代要取在骨架 openModal **之后**（openModal 自己会推进 modalSeq）
+  const seq = host().modalGen();
   let meta;
   try {
     meta = await api.bookMeta(b.id);
   } catch (e) {
+    if (seq !== host().modalGen()) return; // 骨架已被关掉/顶掉：连错误都不该显示在这块地方
+    host().closeModal(); // 别把用户留在「正在载入章表…」上——错误用 toast 说
     toast('打开失败：' + (e.message || e), 2600);
     return;
   }

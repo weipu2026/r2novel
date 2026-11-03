@@ -87,7 +87,9 @@ test('safePatch：本地改动与快照写入都必须发生在 api.patchBook �
   assert.ok(start > 0, '找不到 safePatch');
   const end = app.indexOf('async function ', start + 10);
   const body = app.slice(start, end > 0 ? end : undefined);
-  const iLocal = body.indexOf('patchLocalBook(books, id, patch)');
+  // 2026-11-03 全站审计：入参从 patch 变成 localOnly ? {...patch, updatedAt} : patch（跳过一次
+  // 整份刷新时要本地补 updatedAt）。断言改为「以 books, id 开头的调用」，不再钉死第三参写法。
+  const iLocal = body.search(/patchLocalBook\(books, id, /);
   const iSnap = body.indexOf('local.setShelfCache(books)');
   const iReq = body.indexOf('await api.patchBook');
   assert.ok(iLocal > 0, 'safePatch 里缺少乐观更新');

@@ -258,3 +258,70 @@ test('P2-3 扩展名剥离仍生效（.txt/.text 大小写不敏感）', async (
   await handleFiles([fileOf('书名.TEXT', UTF8_BYTES)]);
   assert.equal(els.upTitle.value, '书名');
 });
+
+/* ════════════ P2-2：同名「另存副本」只问一次 ════════════ */
+
+/* 2026-12-02 复审 P2-2：onConfirm 先按本地书架判重弹一次，用户选「另存副本」后
+ * createAndUpload 又调 api.createBook —— 而服务端对同名书**恒定**回 duplicate+needCreate
+ * （src/api/books.js），于是同一个对话框弹第二遍，且第二遍仍摆着「整本替换 / 追加章节」，
+ * 与用户刚表达的意图相反，误点即覆盖原书。 */
+test('P2-2 同名书选「另存副本」只弹一次（服务端判重不得二次询问）', async () => {
+  resetAll();
+  const dupBook = { id: 'n_old', title: '锁测试', chapterCount: 2, wordCount: 10 };
+  const prev = { getBooks: HOST.getBooks, openModal: HOST.openModal, closeModal: HOST.closeModal };
+  let modalCount = 0;
+  HOST.getBooks = () => [dupBook];
+  HOST.openModal = (html) => {
+    modalCount++;
+    els.modalBox.innerHTML = html;
+    // 用户在弹窗里点「另存副本」。监听器在 openModal 返回之后才挂 → 排到微任务再点。
+    Promise.resolve().then(() => els.modalBox.querySelector('#dpNew').dispatch('click'));
+  };
+  HOST.closeModal = () => { els.modalBox.innerHTML = ''; };
+
+  const created = [];
+  api.createBook = async (p) => {
+    created.push(p.title);
+    // 服务端对同名书恒定 duplicate，只有副本名才放行 —— 与真实 services 行为一致
+    if (p.title === '锁测试') return { ok: true, duplicate: true, needCreate: true, book: dupBook };
+    return { id: 'n_copy', chapterKeys: p.chapters.map((_, i) => 'k' + (i + 1)) };
+  };
+  api.putChapters = async (id, items) => ({ count: items.length });
+  api.putRaw = async () => ({ ok: true });
+  api.publish = async () => ({});
+  api.deleteBook = async () => ({ ok: true });
+
+  try {
+    await prepareFile(fileOf('锁测试.txt', UTF8_BYTES));
+    await onConfirm();
+    assert.equal(modalCount, 1,
+      '「另存副本」弹了两次同名对话框（第二次还能选「整本替换」，误点即覆盖原书）');
+    assert.ok(created.includes('锁测试（副本）'), '应真的建出带（副本）后缀的新书');
+  } finally {
+    HOST.getBooks = prev.getBooks;
+    HOST.openModal = prev.openModal;
+    HOST.closeModal = prev.closeModal;
+  }
+});
+
+/* ════════════ 批量导入：同名跳过也要落地完成态 ════════════ */
+
+/* 2026-12-02 复审：importBatch 的「同名跳过」走 continue，而进度更新原先写在循环体末尾
+ * → 最后一本若被跳过，进度文案永远停在「处理 N/N：《书名》」，与已结束的事实不符
+ * （批量是分钟级长任务，用户就靠这行字判断还剩几本）。改用 finally 收尾。 */
+test('批量导入：最后一本同名跳过时进度文案落到完成态', async () => {
+  resetAll();
+  HOST.confirmModal = async () => true;
+  api.createBook = async (p) => {
+    // 「甲本」服务端同名 → 跳过；「乙本」正常建书
+    if (p.title === '甲本') return { ok: true, duplicate: true, needCreate: true, book: { id: 'n_old', title: '甲本' } };
+    return { id: 'n_' + p.title, chapterKeys: p.chapters.map((_, i) => 'k' + (i + 1)) };
+  };
+  api.putChapters = async (id, items) => ({ count: items.length });
+  api.putRaw = async () => ({ ok: true });
+  api.publish = async () => ({});
+
+  await handleFiles([fileOf('乙本.txt', UTF8_BYTES), fileOf('甲本.txt', UTF8_BYTES)]);
+  assert.match(els.upProgText.textContent, /完成 2\/2（成功 1）/,
+    '最后一本被跳过时进度停在「处理 2/2」—— 批量结束后仍显示"处理中"');
+});

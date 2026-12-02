@@ -204,8 +204,11 @@ async function importBatch(files, prevNoSplit = false) {
           await api.deleteBook(upSession.createdId()).catch(() => {});
           upSession.setCreatedId(null);
         }
+      } finally {
+        // 放 finally 而不是循环体末尾：同名跳过走的是 continue，旧写法会连这次进度更新一起跳过，
+        // 进度条文案停在上一本书上直到下一轮（2026-12-02 复审）。
+        setProg((i + 1) / n, `完成 ${ok + skip + fail}/${n}（成功 ${ok}）`);
       }
-      setProg((i + 1) / n, `完成 ${ok + skip + fail}/${n}（成功 ${ok}）`);
     }
   } finally {
     upSession.setImporting(false);

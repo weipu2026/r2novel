@@ -76,7 +76,8 @@ export async function onConfirm() {
           els.upConfirm.disabled = false;
           return;
         }
-        if (mode === 'new') pub = await createAndUpload(payload, keepRaw, session);
+        // forceCopy=true：上面这个弹窗已经问过「另存副本」，服务端判重不得再问第二遍（P2-2）
+        if (mode === 'new') pub = await createAndUpload(payload, keepRaw, session, true);
         else pub = await uploadToExisting(dup.id, mode, payload, keepRaw, session);
       } else {
         pub = await createAndUpload(payload, keepRaw, session);
@@ -136,24 +137,31 @@ function askDup(dup) {
   });
 }
 
-async function createAndUpload(payload, keepRaw, session) {
+/** 「另存副本」：自动加「（副本N）」编号直至服务端接受（防御旧书单竞态下的同名）。 */
+async function createCopy(payload, keepRaw, session) {
+  let k = 1;
+  let created = { duplicate: true };
+  while (created.duplicate && k <= 50) { // 上限防御：极端情况下不至于打空转请求
+    const t = payload.title + '（副本' + (k === 1 ? '' : k) + '）';
+    created = await api.createBook({ ...payload, title: t });
+    k++;
+  }
+  if (created.duplicate) throw new Error('无法创建副本（同名冲突过多）');
+  upSession.setCreatedId(created.id);
+  return uploadChapters(created.id, created.chapterKeys, keepRaw, session);
+}
+
+async function createAndUpload(payload, keepRaw, session, forceCopy = false) {
   const created = await api.createBook(payload);
   if (created.duplicate && created.needCreate && created.book) {
+    // forceCopy：调用方（onConfirm 里按本地书架判重的那个弹窗）**已经问过**「另存副本」了。
+    // 这里再问一次 ＝ 同一个对话框弹第二遍 —— 而服务端对同名书恒定回 duplicate，所以只要走
+    // 本地判重这条路就必然双弹（2026-12-02 复审 P2-2）。更糟的是第二遍仍摆着「整本替换 /
+    // 追加章节」，与用户刚表达的意图相反，误点即覆盖原书。服务端判重降级为单纯的第二道校验。
+    if (forceCopy) return createCopy(payload, keepRaw, session);
     const mode = await askDup(created.book);
     if (!mode) throw new Error('已取消');
-    if (mode === 'new') {
-      // 服务端同名拦截 → 自动加「（副本）」编号直至接受（防御旧书单竞态下的同名）
-      let k = 1;
-      let created2 = { duplicate: true };
-      while (created2.duplicate && k <= 50) { // 上限防御：极端情况下不至于打空转请求
-        const t = payload.title + '（副本' + (k === 1 ? '' : k) + '）';
-        created2 = await api.createBook({ ...payload, title: t });
-        k++;
-      }
-      if (created2.duplicate) throw new Error('无法创建副本（同名冲突过多）');
-      upSession.setCreatedId(created2.id);
-      return uploadChapters(created2.id, created2.chapterKeys, keepRaw, session);
-    }
+    if (mode === 'new') return createCopy(payload, keepRaw, session);
     return uploadToExisting(created.book.id, mode, payload, keepRaw, session);
   }
   upSession.setCreatedId(created.id);

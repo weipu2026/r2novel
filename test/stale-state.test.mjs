@@ -87,7 +87,8 @@ test('loadShelf：内存里已有书架时不得用快照覆盖（否则每次�
   const body = bodyOf(app, 'loadShelf');
   assert.match(body, /const snap = books\.length \? null : local\.getShelfCache\(\);/,
     '快照必须带「内存为空」前置条件——无条件取快照会把刚写完的状态画回去');
-  assert.match(body, /if \(snap\) \{\s*books = snap\.books;/, '快照回填必须受 if (snap) 保护');
+  assert.match(body, /if \(snap\) \{\s*books = snap\.books(?:\.map\(withLocalProg\))?;/,
+    '快照回填必须受 if (snap) 保护');
 });
 
 /* ── 6. 标记读完：本地先改、且不再整份刷新书架（readState 纯客户端判定）── */
@@ -140,8 +141,14 @@ test('onNavBack：syncLocalProg 必须早于 loadShelf，且只前进不回退',
   assert.ok(iLoad > 0, '找不到 loadShelf');
   assert.ok(iSync < iLoad, '必须是「先合并本地进度并重绘，再后台刷新」');
   const sync = bodyOf(app, 'syncLocalProg');
-  assert.match(sync, /if \(b\.prog && \(b\.prog\.updatedAt \|\| 0\) >= p\.updatedAt\) return;/,
-    '服务端镜像更新时不得用本地旧值覆盖');
+  // 时间判据下沉到 store.mergeProg（2026-12-03：书架拿服务端数据时必须整体合并一次，
+  // 合并逻辑就不能只活在 syncLocalProg 里）——这里钉「走合并 + 引用相等才跳过」，
+  // 判据本身由下面这条钉在 store.js 上，两处任一被删都会红。
+  assert.match(sync, /const merged = withLocalProg\(books\[i\]\);/, '合并必须走 withLocalProg');
+  assert.match(sync, /if \(merged === books\[i\]\) return;/, '服务端镜像更新时不得用本地旧值覆盖');
+  const store = codeOnly(read('public/js/store.js'));
+  assert.match(store, /if \(book\.prog && \(Number\(book\.prog\.updatedAt\) \|\| 0\) >= Number\(p\.updatedAt\)\) return book;/,
+    '时间判据不得丢：服务端更新（另一台设备读得更晚）时要用服务端的');
   assert.match(sync, /local\.setShelfCache\(books\)/, '合并后必须同步快照（下次冷启动的第一帧）');
 });
 

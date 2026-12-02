@@ -1,5 +1,5 @@
 /* app.js — 登录 / 书架（分类·批量·标签·诊断）/ 回收站 / 阅读入口；上传域见 upload/ */
-import { api, local, fmtWords, patchLocalBook, dropLocalBook, restoreLocalBook, ApiError } from './store.js';
+import { api, local, fmtWords, patchLocalBook, dropLocalBook, restoreLocalBook, ApiError, mergeProg } from './store.js';
 import { BATCH_BOOKS_MAX, TRASH_DAYS, READ_DONE_RATIO, TAG_MAX } from './shared-const.js';
 import { offline } from './offline.js';
 import { bindBusy, bindToast, busy, busyDone, toast } from './ui.js';
@@ -373,24 +373,33 @@ function onNavBack(id) {
   loadShelf().catch(() => {});
 }
 
+/** 用本设备的进度镜像合并书架条目（只取更新的一方，判据见 store.mergeProg）。
+ *  书架任何一次「从服务端拿数据」都要过这一步：index 的 prog 是「换章/读完翻转」时才写的
+ *  镜像，章内滚动不写 → 刚读完的书在服务端还停在旧章旧比例，直接覆盖会让书架状态倒退。 */
+function withLocalProg(b) {
+  return mergeProg(b, local.getProg(b.id));
+}
+
 /** 把本地进度镜像合并进内存书架（只前进、不回退），并立即重绘。
  *  服务端镜像（b.prog）可能比本地旧：index 的进度写放大被刻意压过，章内滚动不实时回写。 */
 function syncLocalProg(id) {
   if (!id) return;
-  const p = local.getProg(id);
-  const b = books.find((x) => x && x.id === id);
-  if (!p || !b || !p.updatedAt) return;
-  if (b.prog && (b.prog.updatedAt || 0) >= p.updatedAt) return; // 服务端更新：别用本地覆盖
-  b.prog = { ch: p.ch, ratio: p.ratio, updatedAt: p.updatedAt };
+  const i = books.findIndex((x) => x && x.id === id);
+  if (i < 0) return;
+  const merged = withLocalProg(books[i]);
+  if (merged === books[i]) return; // 服务端更新：别用本地覆盖
+  books[i] = merged;
   local.setShelfCache(books);
   renderShelf();
 }
 
 async function boot() {
   // 打开提速：有本地快照 → 先渲染书架（老用户秒开），网络校验登录态后按需切换
+  // 快照同样要合并本地镜像：上次写快照之后又读过的书，快照里的 prog 是旧的，
+  // 而 localStorage 的进度镜像已经是新的（读完那一刻就该灰、该前排）。
   const snap = local.getShelfCache();
   if (snap) {
-    books = snap.books;
+    books = snap.books.map(withLocalProg);
     tagCache = null;
     try {
       showView('shelf');
@@ -625,7 +634,7 @@ async function loadShelf(data) {
     // 老代码里给星标单独打的补丁（safePatch 里同步写快照）也就不再是唯一防线。
     const snap = books.length ? null : local.getShelfCache();
     if (snap) {
-      books = snap.books;
+      books = snap.books.map(withLocalProg);
       tagCache = null;
       renderShelf();
     }
@@ -635,7 +644,9 @@ async function loadShelf(data) {
   // 等待期间又发起了新的 loadShelf（连点品牌/操作后立即刷新等）：本次响应已过期，
   // 丢弃——否则旧数据会把刚 PATCH 的星标/置顶「点了又没了」，刷新才恢复
   if (seq !== shelfSeq) return;
-  books = data.books || [];
+  // 合并本地进度镜像再入库：服务端 index 的 prog 只在换章/读完翻转时写，章内滚动不写。
+  // 不合并的话，onNavBack 里刚用 syncLocalProg 刷出来的「已读完」会被这次响应整个盖回去。
+  books = (data.books || []).map(withLocalProg);
   tagCache = null; // books 已更新 → 标签计数缓存失效，下次 renderShelf 重算
   local.setShelfCache(books);
   // 校正可能失效的筛选项

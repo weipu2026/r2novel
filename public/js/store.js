@@ -173,6 +173,27 @@ const LS = {
 // 大库「秒开快照」会无声失效（看起来有快照其实没有）。
 const SHELF_CACHE_MAX_CHARS = 1000000;
 let shelfCacheWarned = false;
+/** 书架进度合并：本地镜像比服务端 index 镜像新时，以本地为准。
+ *
+ * 为什么需要（真 BUG，2026-12-03 实报「手机看完不变灰 / 看完不前排」）：
+ * 服务端 index 的 `prog` 只在「换章」或「读完状态翻转」时写（消写放大，见 src/api/progress.js），
+ * 章内滚动只写 progress 真值、不碰书架镜像。而书架渲染直接吃 index 的镜像 ——
+ * 于是「本设备刚在末章滚到底」这件事在服务端还没落盘时，一次 `GET /api/books`
+ * 就会把刚变灰的卡片翻回「在读」、把刚读过的书退回原位。本地镜像（localStorage）
+ * 是同一台设备刚发生的事实，比镜像新就该它说了算。
+ * 反向不成立：另一台设备读得更晚时它的 updatedAt 更大，这里保留服务端。
+ * 纯函数（不碰 localStorage），便于单测。 */
+export function mergeProg(book, p) {
+  if (!book || !p || !p.updatedAt) return book;
+  const ch = Number(p.ch);
+  if (!(ch > 0)) return book; // 脏镜像（没章号）不参与合并
+  if (book.prog && (Number(book.prog.updatedAt) || 0) >= Number(p.updatedAt)) return book;
+  return {
+    ...book,
+    prog: { ch, ratio: Math.min(1, Math.max(0, Number(p.ratio) || 0)), updatedAt: Number(p.updatedAt) || 0 },
+  };
+}
+
 export const local = {
   getProg(id) {
     try {

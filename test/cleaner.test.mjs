@@ -236,6 +236,37 @@ test('清理：stripSite 关闭时 Discuz 水印保留', () => {
   assert.ok(out.includes('U. x'));
 });
 
+/* 2026-12-02 五次实报：网页复制的水印分隔符不是 ASCII 空格，而是 NBSP(U+00A0) ——
+ * 显示上与空格完全一样，但 DZ_RUN_RE 的 ` {1,2}` 只认 0x20，判据整批落空；
+ * 更糟的是 cleanGarbled 的 KEEP_RE 白名单不含 U+00A0，会把它当乱码**删掉**，
+ * token 粘连成 `7Y$b!I,]"?/l` 这种无分隔长串 —— 之后任何「空格分隔 token」判据都失效，
+ * 用户看到的就是「清洗过了还是一坨乱码」。修法：在 cleanGarbled 之前把 NBSP 归一成空格。 */
+test('清理：五次实报 3 段 Discuz 水印（含 NBSP 分隔）全部清除', () => {
+  const runs = ['7 Y$ b! I, ]" ?/ l', '$ z) o# }% F) ?# Y! g', ') @2 |$ _ a, v'];
+  for (const c of runs) assert.equal(cleanText(c, {}), '', '整行水印必须删除：' + c);
+  // 同一批水印换成 NBSP 分隔时必须与 ASCII 空格同效（五次实报的真实形态）
+  for (const c of runs) {
+    const nbsp = c.replace(/ /g, '\u00A0');
+    assert.equal(cleanText(nbsp, {}), '', 'NBSP 分隔的水印必须同样删除：' + JSON.stringify(nbsp));
+  }
+  // 段尾粘连：两种分隔符都不得残留
+  const anchor = '他捏了捏手里的讲稿，轻轻点点头。';
+  for (const sp of [' ', '\u00A0']) {
+    const s = anchor + runs[1].replace(/ /g, sp);
+    assert.equal(cleanText(s, {}), anchor,
+      '段尾水印必须剥离（分隔=' + JSON.stringify(sp) + '）');
+  }
+});
+
+test('清理：NBSP 归一为空格，不得把两侧词粘成一个', () => {
+  // 旧行为：KEEP_RE 把 NBSP 当乱码删掉 → "100 km" 变 "100km"，"第 1 章" 变 "第1章"
+  assert.equal(cleanText('跑完 100\u00A0km 就休息', {}), '跑完 100 km 就休息');
+  assert.equal(cleanText('第\u00A01\u00A0章', {}), '第 1 章');
+  assert.equal(cleanText('他说\u00A0这句话很重要，别忘记。', {}), '他说 这句话很重要，别忘记。');
+  // NBSP 不得让正文变成水印候选（含空格的正常英文句保持不动）
+  assert.equal(cleanText('Mr.\u00A0Smith said hello.', {}), 'Mr. Smith said hello.');
+});
+
 test('清理：数字小标题「1. xxx」保留（不被当 Markdown 有序列表删除）', () => {
   const out = cleanText('1. 初见\n他推开门。\n2. 重逢\n她笑了。', { stripMarkdown: true });
   assert.ok(out.includes('1. 初见'), '编号 1. 应保留');

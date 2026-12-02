@@ -394,6 +394,11 @@ export function cleanText(raw, opts = {}) {
   // 统一换行、去 BOM/零宽
   text = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
   text = text.replace(/[\uFEFF\u200B\u200C\u200D\u2060\u200E\u200F]/g, '');
+  // 不间断空格系 → ASCII 空格。**必须在 cleanGarbled 之前**：KEEP_RE 的白名单不含 U+00A0，
+  // 会把它当乱码删掉，Discuz 水印的 token 于是粘连成无分隔长串（`7Y$b!I,]"?/l`），
+  // 而 DZ_RUN_RE 要求「空格分隔的 ≤2 字符 token」→ 从此再也认不出来（2026-12-02 五次实报根因：
+  // 网页复制的空格显示正常、实际是 NBSP，判据全部落空且清洗后反而粘成一坨）。
+  text = text.replace(/[\u00A0\u2007\u202F]/g, ' ');
 
   if (o.stripRefMarks) text = text.replace(/[\[【〔]\s*\d+\s*[\]】〕]/g, '');
   if (o.stripMarkdown) text = stripMarkdown(text);

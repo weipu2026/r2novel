@@ -350,27 +350,58 @@ const SITE_BARE = /^(?:本书(?:来自|由)|首发于|首发在|收藏本站|请
  *   ①挡住；它挡不住任何东西，却把整批「字母+标点」型水印排除了。
  *   故 v5 改成三个**下界**（够长 / 够乱 / 够成对），不再假设水印含某种字符组合。
  *   仍守「宁漏不误删」：漏了能手动删，误删回不来。 */
-const DZ_RUN_RE = /^[!-~]{1,2}(?: {1,2}[!-~]{1,2}){3,}$/;
+const DZ_RUN_RE = /^[!-~]{1,2}(?: {1,2}[!-~]{1,2}){3,}$/; // ≥4 token（主判据入口）
+const DZ_SHORT_RE = /^[!-~]{1,2}(?: {1,2}[!-~]{1,2}){2,}$/; // ≥3 token（极短行入口）
 const DZ_TOKEN_MIN = 5; // ① token 数下限（4 token 的化学式/序号/短列表出局）
 const DZ_SHAPE_MIN = 3; // ② token 形态类别下限（算式 2 类、命令行 2 类、同质列表 1 类）
 const DZ_PAIR_MIN = 2; // ③ 双字符 token 数下限（重采样 4000 条：≥2 清 98.1%、≥3 只清 94.4%）
-const DZ_TRAIL_RE = /[　-〿一-鿿＀-￯‐-‧'"「」『』“”](?: {0,2}[!-~]{1,2}(?: {1,2}[!-~]{1,2}){3,})$/;
+const DZ_PUNCT_MIN = 2; // ④ 形态恰为 2 类时的标点种类下限（自然列表的标点高度同质）
+const DZ_NONALNUM_RE = /[^A-Za-z0-9]/;
+const DZ_TRAIL_RE = /[　-〿一-鿿＀-￯‐-‧'"「」『』“”](?: {0,2}[!-~]{1,2}(?: {1,2}[!-~]{1,2}){2,})$/;
 function dzShape(t) {
   let s = '';
   for (const ch of t) s += /[A-Za-z]/.test(ch) ? 'A' : /[0-9]/.test(ch) ? '9' : 'P';
   return s.split('').sort().join('');
 }
+/* 判据分三支，**主判据与 v5 完全相同**，后两支只是在它之上「或」出来的补充覆盖：
+ *   ① 主判据（v5，五批实报逐批验证过）：≥5 token + ≥2 双字符 token + 形态 ≥3 类
+ *   ② 形态恰为 2 类（整行全是 2 字符对，只有 AP/9A 两种）+ 标点种类 ≥2 + 有字母数字同 token
+ *      —— 五次实报的 `M% s; D7 p& S5 w9 s' r3`（8 个 token 全是 2 字符，形态只有 AP/9A）。
+ *      标点必须分散：`A. 1 B. 2 C. 3`（只有 .）、`a, b, c, d`（只有 ,）、`ls -l -a -h`（只有 -）
+ *      都是同质标点，不命中；算式 `1 + 2 = 3` 有 2 种标点但 **双字符 token = 0**，被 ③ 挡住。
+ *   ③ 极短行（3~4 token）：信息量太少，必须同时具备「纯标点 token」与「字母数字同 token」
+ *      两个强特征才判 —— 六次实报的 `; z2 M`（`;` 独立标点 + `z2` 字母数字）。
+ *      `a b c` / `1 2 3`（无纯标点）、`a, b, c`（标点并进 token）、`( a. )`（无字母数字同 token）
+ *      都不命中。
+ * 「字母数字同 token」曾作过主判据（v4 的 alnumPair）并因此漏掉整批「字母+标点」型水印，
+ * 所以它**只用于 ②③ 这两支补充**，主判据永不依赖它。 */
 function isDzRun(s) {
-  if (!DZ_RUN_RE.test(s)) return false;
+  if (!DZ_SHORT_RE.test(s)) return false;
+  const long = DZ_RUN_RE.test(s);
   const ts = s.split(/ {1,2}/);
-  if (ts.length < DZ_TOKEN_MIN) return false;
   const shapes = new Set();
+  const puncts = new Set();
   let pairs = 0;
+  let bare = 0;
+  let alnum = 0;
   for (const t of ts) {
     shapes.add(dzShape(t));
     if (t.length === 2) pairs++;
+    const hasA = /[A-Za-z]/.test(t);
+    const hasD = /[0-9]/.test(t);
+    const hasP = DZ_NONALNUM_RE.test(t);
+    if (hasP) for (const ch of t) if (DZ_NONALNUM_RE.test(ch)) puncts.add(ch);
+    if (!hasA && !hasD && hasP) bare++; // 整个 token 只有标点（`;` `)` `]`）
+    if (hasA && hasD) alnum++; // 字母与数字在同一个 token 内（`z2` `D7` `w9`）
   }
-  return shapes.size >= DZ_SHAPE_MIN && pairs >= DZ_PAIR_MIN;
+  // ① 主判据（v5）
+  if (long && ts.length >= DZ_TOKEN_MIN && pairs >= DZ_PAIR_MIN && shapes.size >= DZ_SHAPE_MIN) return true;
+  // ② 形态恰 2 类 + 标点分散 + 字母数字同 token
+  if (long && ts.length >= DZ_TOKEN_MIN && pairs >= DZ_PAIR_MIN
+    && shapes.size >= 2 && puncts.size >= DZ_PUNCT_MIN && alnum >= 1) return true;
+  // ③ 极短行（3~4 token）
+  if (!long && ts.length <= 4 && bare >= 1 && alnum >= 1 && shapes.size >= 2) return true;
+  return false;
 }
 /** 剥离段尾粘连的水印：锚定「水印首 token 紧跟在 CJK/标点/引号之后」，
  *  锚字符本身保留（它是正文的一部分）。 */

@@ -267,6 +267,38 @@ test('清理：NBSP 归一为空格，不得把两侧词粘成一个', () => {
   assert.equal(cleanText('Mr.\u00A0Smith said hello.', {}), 'Mr. Smith said hello.');
 });
 
+/* 2026-12-02 六次实报：两条都卡在 v5 的两个下界缝里 ——
+ *   `; z2 M`                    只有 3 个 token，连 DZ_RUN_RE（要求 ≥4）都进不去；
+ *   `M% s; D7 p& S5 w9 s' r3`   8 个 token 全是 2 字符对，形态只有 AP/9A 两类（< 3）。
+ * 判据加两支「或」补充，**主判据一个字没动**：
+ *   ② 形态恰 2 类 + 标点种类 ≥2 + 有字母数字同 token
+ *   ③ 3~4 token 极短行 + 纯标点 token + 字母数字同 token
+ * 两支都要求「字母数字同 token」：它曾作主判据（v4 的 alnumPair）而漏掉整批「字母+标点」型水印，
+ * 所以只允许出现在补充支里，主判据永不依赖它。 */
+test('清理：六次实报 Discuz 水印（形态 2 类 / 极短行）全部清除', () => {
+  for (const c of ['; z2 M', "M% s; D7 p& S5 w9 s' r3"]) {
+    assert.equal(cleanText(c, {}), '', '整行水印必须删除：' + c);
+  }
+  // 段尾粘连：含 3 token 的极短行也要能剥离
+  assert.equal(cleanText('他笑了笑。; z2 M', {}), '他笑了笑。');
+  assert.equal(cleanText("他笑了笑。M% s; D7 p& S5 w9 s' r3", {}), '他笑了笑。');
+});
+
+test('清理：六次补充判据不得误删形态 2 类的自然列表', () => {
+  // 标点高度同质 → 不命中（②要求标点种类 ≥2）
+  for (const s of ['A. 1 B. 2 C. 3', 'a, b, c, d', 'ls -l -a -h', 'a1 b2 c3 d4', '1. 2. 3. 4.']) {
+    assert.equal(cleanText(s, {}), s, '护栏：' + s);
+  }
+  // 算式有 2 种标点，但双字符 token = 0 → 被 ③ 挡住
+  assert.equal(cleanText('1 + 2 = 3', {}), '1 + 2 = 3');
+  // 标点分散 + 双字符 token 都有，但没有「字母数字同 token」→ 不命中
+  assert.equal(cleanText('1, 2; 3: 4. 5', {}), '1, 2; 3: 4. 5');
+  // 极短行：缺「纯标点 token」或缺「字母数字 token」都不判水印
+  for (const s of ['a b c', '1 2 3', 'a, b, c', '( a. )', 'hi 2 ok !']) {
+    assert.equal(cleanText(s, {}), s, '护栏：' + s);
+  }
+});
+
 test('清理：数字小标题「1. xxx」保留（不被当 Markdown 有序列表删除）', () => {
   const out = cleanText('1. 初见\n他推开门。\n2. 重逢\n她笑了。', { stripMarkdown: true });
   assert.ok(out.includes('1. 初见'), '编号 1. 应保留');

@@ -357,6 +357,11 @@ const DZ_SHAPE_MIN = 3; // ② token 形态类别下限（算式 2 类、命令�
 const DZ_PAIR_MIN = 2; // ③ 双字符 token 数下限（重采样 4000 条：≥2 清 98.1%、≥3 只清 94.4%）
 const DZ_PUNCT_MIN = 2; // ④ 形态恰为 2 类时的标点种类下限（自然列表的标点高度同质）
 const DZ_NONALNUM_RE = /[^A-Za-z0-9]/;
+const DZ_LETTER_MIN = 3; // ⑤ 含字母 token 数下限（②b：整行主体是字母，不是纯符号/纯数字）
+/* 「文本标点」白名单**只用于 ②b 的辅助信号**，不是判据入口：
+ * 正常正文列表里的符号基本离不开 , . ; : ! ? - ( )；而水印的符号是从整段 ASCII
+ * 标点里随机抽的，+ % # ^ & * = | \ < > @ $ 这类几乎不会出现在自然文本里。 */
+const DZ_TEXT_PUNCT = new Set([',', '.', ';', ':', '!', '?', "'", '"', '(', ')', '[', ']', '-', '_']);
 const DZ_TRAIL_RE = /[　-〿一-鿿＀-￯‐-‧'"「」『』“”](?: {0,2}[!-~]{1,2}(?: {1,2}[!-~]{1,2}){2,})$/;
 function dzShape(t) {
   let s = '';
@@ -384,13 +389,28 @@ function isDzRun(s) {
   let pairs = 0;
   let bare = 0;
   let alnum = 0;
+  let letters = 0;
+  let upper = 0;
+  let lower = 0;
+  let exotic = 0;
   for (const t of ts) {
     shapes.add(dzShape(t));
     if (t.length === 2) pairs++;
     const hasA = /[A-Za-z]/.test(t);
     const hasD = /[0-9]/.test(t);
     const hasP = DZ_NONALNUM_RE.test(t);
-    if (hasP) for (const ch of t) if (DZ_NONALNUM_RE.test(ch)) puncts.add(ch);
+    if (hasP) {
+      for (const ch of t) {
+        if (!DZ_NONALNUM_RE.test(ch)) continue;
+        puncts.add(ch);
+        if (!DZ_TEXT_PUNCT.has(ch)) exotic++; // 非常规标点：,+；% # ^ & 之类的区别
+      }
+    }
+    if (hasA) {
+      letters++;
+      if (t !== t.toLowerCase()) upper++; // 含大写字母
+      if (t !== t.toUpperCase()) lower++; // 含小写字母
+    }
     if (!hasA && !hasD && hasP) bare++; // 整个 token 只有标点（`;` `)` `]`）
     if (hasA && hasD) alnum++; // 字母与数字在同一个 token 内（`z2` `D7` `w9`）
   }
@@ -399,6 +419,14 @@ function isDzRun(s) {
   // ② 形态恰 2 类 + 标点分散 + 字母数字同 token
   if (long && ts.length >= DZ_TOKEN_MIN && pairs >= DZ_PAIR_MIN
     && shapes.size >= 2 && puncts.size >= DZ_PUNCT_MIN && alnum >= 1) return true;
+  // ②b 形态恰 2 类 + 标点分散 + 主体是字母 +（大小写混排 或 非常规标点）
+  //     七次实报的 `F+ i- I% X# c`：5 个 token 全是「字母+符号」，整行一个数字都没有，
+  //     ② 的 alnum 接不住（这正是 v4 把「字母数字对」当必要条件时的同一个坑）。
+  //     这里改用**下界**「字母 token ≥3」+ 两个正交信号，把同形的自然列表挡住：
+  //     `A, B; C: D. E` / `a, b; c: d. e` 全大写或全小写、标点又全是 , ; : . —— 两个都不满足。
+  if (long && ts.length >= DZ_TOKEN_MIN && pairs >= DZ_PAIR_MIN
+    && shapes.size >= 2 && puncts.size >= DZ_PUNCT_MIN
+    && letters >= DZ_LETTER_MIN && ((upper > 0 && lower > 0) || exotic > 0)) return true;
   // ③ 极短行（3~4 token）
   if (!long && ts.length <= 4 && bare >= 1 && alnum >= 1 && shapes.size >= 2) return true;
   return false;

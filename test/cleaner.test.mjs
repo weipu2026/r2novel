@@ -152,6 +152,36 @@ test('清理：Discuz 三条真实水印仍整行删除（收紧判据不得放�
   for (const c of cases) assert.equal(cleanText(c, {}), '', '真水印必须整行删除：' + c);
 });
 
+/* 2026-12-02 二次实报：新一批水印以「字母+数字」token（L8/B0/R8）为主，
+ * 上一轮「1 字母数字 + 1 标点」的混合 token 判据漏掉全部 7 段。改用 token 形态
+ * 多样性（字母 A / 数字 9 / 标点 P，≥4 类）+ 标点种类 ≥2。 */
+test('清理：二次实报 7 段 Discuz 水印全部清除（含字母+数字 token）', () => {
+  const runs = [
+    'L8 B0 N |1 R8 C$ F8 r',
+    `/ x' f5 G2 G" e% I6 @# w`,
+    `( P9 D' k; \\" F! r`,
+    `$ | t9 K; b" B3 ?+ n`,
+    `) h# r D) n9 R3 _6 p`,
+    '3 p% }& w4 o! @',
+    'c8 [0 v, } ~',
+  ];
+  for (const c of runs) assert.equal(cleanText(c, {}), '', '整行水印必须删除：' + c);
+});
+
+test('清理：水印自带 ASCII 引号时不得只剥半截（整行水印优先于段尾剥离）', () => {
+  // 旧实现里 DZ_TRAIL_RE 把 x' 的引号当正文收尾锚，只剥后半截，残留 "/ x'"
+  assert.equal(cleanText(`/ x' f5 G2 G" e% I6 @# w`, {}), '', '整行水印被段尾锚截断');
+  // 真·段尾粘连仍要剥干净且不伤正文（锚是中文句号）
+  assert.equal(cleanText('房间很暗,透进来。 L8 B0 N |1 R8 C$ F8 r', {}), '房间很暗,透进来。');
+});
+
+test('清理：形态判据不得误删同质 token 列表与算式', () => {
+  for (const s of ['1 + 2 = 3', 'ls -l -a -h', 'a, b, c, d', '1. 2. 3. 4.',
+    'A1 B2 C3 D4', '$1 $2 $3 $4', 'a1 b2 c3 d4', 'x 1 ab !']) {
+    assert.equal(cleanText(s, {}), s, '护栏：' + s);
+  }
+});
+
 test('清理：stripSite 关闭时 Discuz 水印保留', () => {
   const out = cleanText('8 U. x; l% [0 S, e% I2 p', { stripSite: false });
   assert.ok(out.includes('U. x'));

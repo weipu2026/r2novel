@@ -323,40 +323,38 @@ const SITE_BARE = /^(?:本书(?:来自|由)|首发于|首发在|收藏本站|请
  * 「单字符 + 空格」编码串（帖子 IP/时间的编码产物），段间也可能独立成行：
  *   8 U. x; l% [0 S, e% I2 p              ← 独立行
  *   …"那个项目。"1 S- W) T6 O* V: c9 w    ← 粘在段落引号后
+ *   …透进来。 L8 B0 N |1 R8 C$ F8 r       ← 12-02 二次实报：含大量「字母+数字」token
  * 结构特征：整串全 ASCII（[!-~]），token 均 ≤2 字符、以 1~2 个空格分隔、≥4 个 token。
  *
- * 判据两级（2026-12-02 复审 P2-1）：
- *   ① 「混合 token」≥4 个 —— 长度恰 2、且**一个字符是字母数字、另一个是标点**
- *      （U. x; l% [0 S, e% / S- W) O* V:）。纯标点 token（+ = [ }）与纯字母数字 token
- *      （I2 T6 N2）都不算混合：它们正是算式与命令行参数的主体。
- *   ② 这些混合 token 用到的标点**种类** ≥3 —— 真水印的标点是随机散布的（.;%[, 或 -)*:），
- *      而算式/命令行的标点高度同质（`1 + 2 = 3` 只有 + 与 =；`ls -l -a -h` 只有 -）。
+ * 判据两级（2026-12-02 二次修正）：把每个 token 按字符类别归一成「形态」
+ *   字母→A、数字→9、标点→P，形态内排序去重：L8/B0→9A，|1→9P，C$/x'→AP，
+ *   }&/@#→PP，N/r→A，8/3→9，(/}→P。
+ *   ① 形态类别 ≥4 —— 真水印是随机编码产物，token 形态必然杂乱；
+ *      算式 `1 + 2 = 3` 只有 9/P 两类，命令行 `ls -l -a -h` 只有 AA/AP 两类。
+ *   ② 标点种类 ≥2 —— 挡住 `1. 2. 3. 4.`、`a, b, c, d` 这类同质标点的自然列表。
  *
- * 旧判据「≥2 个 token 带标点」的两侧都不设防：`1 + 2 = 3`（+ 与 = 凑够 2 个）与
- * `ls -l -a -h`（-l/-a/-h 三个）全部落进判据 → 独立行整行删除、段尾粘连被截断。
- * 清洗结果直接入库，**误删即不可恢复**；漏掉的水印用户还能手动删 → 刻意宁漏不误删。 */
+ * 历史：最初「≥2 个 token 带标点」把算式/命令行整行删（不可恢复）→ 改「混合 token
+ * （1 字母数字+1 标点）≥4 且标点种类 ≥3」→ 又漏掉 L8/B0/R8 这类「字母+数字」token
+ * 为主的新水印（用户 12-02 二次实报，7 段全漏）。形态多样性不挑 token 的具体组合，
+ * 两侧都站得住。仍守「宁漏不误删」：漏了能手动删，误删回不来。 */
 const DZ_RUN_RE = /^[!-~]{1,2}(?: {1,2}[!-~]{1,2}){3,}$/;
-const DZ_PUNCT_RE = /[,.:;!?%$#@&*+=_/|~^<>{}[\]()'"\\-]/;
-const DZ_ALNUM_RE = /[A-Za-z0-9]/;
-const DZ_MIX_MIN = 4; // 混合 token 个数下限（真水印实测 4~6）
-const DZ_KIND_MIN = 3; // 混合 token 用到的标点种类下限（真水印实测 4~9）
+const DZ_SHAPE_MIN = 4; // token 形态类别下限（11 条真水印实测 4~5）
+const DZ_PUNCT_MIN = 2; // 不同标点字符下限（同质标点列表不命中）
 const DZ_TRAIL_RE = /[　-〿一-鿿＀-￯‐-‧'"「」『』“”](?: {0,2}[!-~]{1,2}(?: {1,2}[!-~]{1,2}){3,})$/;
+function dzShape(t) {
+  let s = '';
+  for (const ch of t) s += /[A-Za-z]/.test(ch) ? 'A' : /[0-9]/.test(ch) ? '9' : 'P';
+  return s.split('').sort().join('');
+}
 function isDzRun(s) {
   if (!DZ_RUN_RE.test(s)) return false;
-  let mix = 0;
-  const kinds = new Set();
+  const shapes = new Set();
+  const puncts = new Set();
   for (const t of s.split(/ {1,2}/)) {
-    if (t.length !== 2) continue; // 只认「1 字母数字 + 1 标点」的两字符 token
-    const a = t[0];
-    const b = t[1];
-    const pa = DZ_PUNCT_RE.test(a);
-    if (pa === DZ_PUNCT_RE.test(b)) continue; // 纯标点对（?& }[）或纯字母数字（I2 T6 N2）
-    const punct = pa ? a : b;
-    if (!DZ_ALNUM_RE.test(pa ? b : a)) continue; // 另一侧必须是字母数字
-    mix++;
-    kinds.add(punct);
+    shapes.add(dzShape(t));
+    for (const ch of t) if (!/[A-Za-z0-9]/.test(ch)) puncts.add(ch);
   }
-  return mix >= DZ_MIX_MIN && kinds.size >= DZ_KIND_MIN;
+  return shapes.size >= DZ_SHAPE_MIN && puncts.size >= DZ_PUNCT_MIN;
 }
 /** 剥离段尾粘连的水印：锚定「水印首 token 紧跟在 CJK/标点/引号之后」，
  *  锚字符本身保留（它是正文的一部分）。 */
@@ -389,8 +387,10 @@ export function cleanText(raw, opts = {}) {
 
   if (o.stripSite) {
     lines = lines
-      // Discuz 水印常粘在段落末尾（引号/CJK 之后），先剥尾巴再走整行过滤
-      .map((l) => (l ? stripDzTrail(l) : l))
+      // Discuz 水印常粘在段落末尾（引号/CJK 之后），先剥尾巴再走整行过滤。
+      // ⚠️ 整行水印必须先让给下面的 filter：水印自带 ASCII 引号（x' / G" / b"）时，
+      // DZ_TRAIL_RE 会把引号当正文收尾锚，只剥后半截、前半截残留（12-02 二次实报）。
+      .map((l) => (l && !isDzRun(l) ? stripDzTrail(l) : l))
       .filter((l) => {
         if (!l) return true;
         if (isDzRun(l)) return false; // Discuz 水印独立行

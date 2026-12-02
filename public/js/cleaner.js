@@ -92,7 +92,8 @@ function decodeOnce(bytes, label) {
  * 思路：UTF-8(strict)、GB18030、Big5 三路全解 → 可读性打分取最高。
  * GB18030 全字节合法，fatal 试错对它失效（永远成功），故必须叠加打分判优；
  * 纯 ASCII 文本三路同分 → 靠稳定排序保持 UTF-8 优先。
- * 返回 { encoding, text, replaced, score, candidates } */
+ * 返回 { encoding, text, replaced, score, candidates:[{encoding,score}] }
+ *   replaced 只对**胜者**做整篇 U+FFFD 计数（逐候选整篇解码是纯浪费，见下方注释）。 */
 export function detectEncoding(bytes) {
   if (!bytes || !bytes.length) return { encoding: 'utf-8', text: '', candidates: [] };
   let bin = bytes;
@@ -112,7 +113,7 @@ export function detectEncoding(bytes) {
     const text = d.decode(bin);
     const replaced = (text.match(/\uFFFD/g) || []).length;
     const score = readabilityScore(text);
-    return { encoding: bom, text, replaced, score, candidates: [{ encoding: bom, score, replaced }] };
+    return { encoding: bom, text, replaced, score, candidates: [{ encoding: bom, score }] };
   }
 
   // 打分只取**统一样本字节**（2026-10-06 审计 P2）：readabilityScore 是逐字 codePointAt 的
@@ -120,9 +121,11 @@ export function detectEncoding(bytes) {
   // 口径必须是「所有候选解**同一段字节前缀**」而不是「各解前 N 个字符」——后者会让解码结果
   // 较短的候选被系统性压低（不同编码的字符/字节比不同），排序不可比。
   //   · score：样本字节上的分（排序判据）
-  //   · replaced：**整篇**口径（U+FFFD 计数是 utf-16 候选「零替换符」门槛的判据，
-  //     样本不算会让尾部截断的 UTF-16 文件被误判为合格）
-  //   · text：只对**胜出的那个编码**整篇解一次，其余候选只解样本 → 解码量从 3~5 遍降到 1 遍
+  //   · text：只对**胜出的那个编码**整篇解一次，其余候选只解样本
+  //   · replaced：**不在这里算**（2026-12-02 复审 P3-1）。旧实现给三路候选各整篇解一遍只为数
+  //     U+FFFD：24MB 实测 84+79+159 ≈ 322ms，占 detectEncoding 798ms 的四成，而这些值没有任何
+  //     消费方 —— preview 只展示胜者的 r.replaced，手动编码池只按 score 过滤。整篇计数改为
+  //     只在选出胜者后做一次（utf-16 候选仍按门槛要求整篇零替换符，见下）。
   const SAMPLE_BYTES = 96 * 1024;
   const sample = bin.length > SAMPLE_BYTES ? bin.subarray(0, SAMPLE_BYTES) : bin;
   const labels = ['utf-8', 'gb18030', 'big5'];
@@ -140,9 +143,7 @@ export function detectEncoding(bytes) {
     return {
       encoding: lab,
       score: readabilityScore(text),
-      // 整篇口径：样本上的 U+FFFD 计数会漏掉尾部坏字节（test/cleaner.test.mjs 钉死 replaced=1）
-      replaced: countReplaced(decodeText(bin, lab)),
-      text, // 仅样本；真正的全文在选出胜者后单独解
+      text, // 仅样本；真正的全文在选出胜者后单独解，整篇 U+FFFD 计数也只在胜者上做
     };
   });
   // 无 BOM 的 UTF-16 兜底（M3 之后的最后死角）：三路 fatal 候选解 UTF-16 文本全是乱码时，
@@ -179,9 +180,9 @@ export function detectEncoding(bytes) {
     if (!len) continue;
     const text = len.decode(sample);
     const score = readabilityScore(text);
-    // replaced 用**整篇**口径（#144 P3，与上面注释及三路 fatal 候选同标准）：样本口径会让
-    // 「前 96KB 干净、尾部截断/坏字节」的 UTF-16 文件在零替换符门槛上被误判为合格。
-    // 样本预判（零替换 + 得分）先挡掉绝大多数非 UTF-16 字节流，整篇解码只在预判通过后跑一次。
+    // replaced 用**整篇**口径（#144 P3）：样本口径会让「前 96KB 干净、尾部截断/坏字节」的
+    // UTF-16 文件在零替换符门槛上被误判为合格。样本预判（零替换 + 得分）先挡掉绝大多数
+    // 非 UTF-16 字节流，整篇解码只在预判通过后跑一次。
     if ((text.match(/\uFFFD/g) || []).length !== 0 || score < 60) continue;
     const replaced = countReplaced(decodeText(bin, lab));
     if (replaced === 0) {
@@ -190,15 +191,19 @@ export function detectEncoding(bytes) {
   }
   // 稳定排序：同分时保持 utf-8 → gb18030 → big5 优先级（全 ASCII 文本默认 utf-8）
   cands.sort((a, b) => b.score - a.score);
-  const top = cands[0]; // 胜者：candidates 里只有 encoding/score/replaced 对外有用（preview.js 的
-  // 手动编码池按 score > -100 过滤），cands 里的 text 只是样本，不对外也不复用。
+  const top = cands[0];
+  // 整篇 U+FFFD 计数只对胜者算一次。utf-16 候选在门槛里已经算过整篇口径（replaced===0 才入列），
+  // 直接复用，别把同一份 50MB 字节再解一遍。
+  const topReplaced = top.replaced == null ? countReplaced(decodeText(bin, top.encoding)) : top.replaced;
   return {
     encoding: top.encoding,
     // 整篇只解这一次（fatal 优先 → 失败退宽容，M3 语义不变）
     text: decodeText(bin, top.encoding) || '',
-    replaced: top.replaced || 0,
+    replaced: topReplaced || 0,
     score: top.score,
-    candidates: cands.map(({ encoding, score, replaced }) => ({ encoding, score, replaced })),
+    // candidates 只保留排序依据（preview.js 的手动编码池按 score > -100 筛 encoding）。
+    // 不再逐候选回传 replaced：那是整篇解码唯一剩下的成本，而它没有任何消费方（见上方注释）。
+    candidates: cands.map(({ encoding, score }) => ({ encoding, score })),
   };
 }
 
@@ -319,15 +324,39 @@ const SITE_BARE = /^(?:本书(?:来自|由)|首发于|首发在|收藏本站|请
  *   8 U. x; l% [0 S, e% I2 p              ← 独立行
  *   …"那个项目。"1 S- W) T6 O* V: c9 w    ← 粘在段落引号后
  * 结构特征：整串全 ASCII（[!-~]），token 均 ≤2 字符、以 1~2 个空格分隔、≥4 个 token。
- * 误删护栏：要求 ≥2 个 token 带标点 —— 纯字母数字串（"to be or not to be"、"1 2 3 4"）不命中。 */
+ *
+ * 判据两级（2026-12-02 复审 P2-1）：
+ *   ① 「混合 token」≥4 个 —— 长度恰 2、且**一个字符是字母数字、另一个是标点**
+ *      （U. x; l% [0 S, e% / S- W) O* V:）。纯标点 token（+ = [ }）与纯字母数字 token
+ *      （I2 T6 N2）都不算混合：它们正是算式与命令行参数的主体。
+ *   ② 这些混合 token 用到的标点**种类** ≥3 —— 真水印的标点是随机散布的（.;%[, 或 -)*:），
+ *      而算式/命令行的标点高度同质（`1 + 2 = 3` 只有 + 与 =；`ls -l -a -h` 只有 -）。
+ *
+ * 旧判据「≥2 个 token 带标点」的两侧都不设防：`1 + 2 = 3`（+ 与 = 凑够 2 个）与
+ * `ls -l -a -h`（-l/-a/-h 三个）全部落进判据 → 独立行整行删除、段尾粘连被截断。
+ * 清洗结果直接入库，**误删即不可恢复**；漏掉的水印用户还能手动删 → 刻意宁漏不误删。 */
 const DZ_RUN_RE = /^[!-~]{1,2}(?: {1,2}[!-~]{1,2}){3,}$/;
 const DZ_PUNCT_RE = /[,.:;!?%$#@&*+=_/|~^<>{}[\]()'"\\-]/;
+const DZ_ALNUM_RE = /[A-Za-z0-9]/;
+const DZ_MIX_MIN = 4; // 混合 token 个数下限（真水印实测 4~6）
+const DZ_KIND_MIN = 3; // 混合 token 用到的标点种类下限（真水印实测 4~9）
 const DZ_TRAIL_RE = /[　-〿一-鿿＀-￯‐-‧'"「」『』“”](?: {0,2}[!-~]{1,2}(?: {1,2}[!-~]{1,2}){3,})$/;
 function isDzRun(s) {
   if (!DZ_RUN_RE.test(s)) return false;
-  let p = 0;
-  for (const t of s.split(/ {1,2}/)) if (DZ_PUNCT_RE.test(t)) p++;
-  return p >= 2;
+  let mix = 0;
+  const kinds = new Set();
+  for (const t of s.split(/ {1,2}/)) {
+    if (t.length !== 2) continue; // 只认「1 字母数字 + 1 标点」的两字符 token
+    const a = t[0];
+    const b = t[1];
+    const pa = DZ_PUNCT_RE.test(a);
+    if (pa === DZ_PUNCT_RE.test(b)) continue; // 纯标点对（?& }[）或纯字母数字（I2 T6 N2）
+    const punct = pa ? a : b;
+    if (!DZ_ALNUM_RE.test(pa ? b : a)) continue; // 另一侧必须是字母数字
+    mix++;
+    kinds.add(punct);
+  }
+  return mix >= DZ_MIX_MIN && kinds.size >= DZ_KIND_MIN;
 }
 /** 剥离段尾粘连的水印：锚定「水印首 token 紧跟在 CJK/标点/引号之后」，
  *  锚字符本身保留（它是正文的一部分）。 */

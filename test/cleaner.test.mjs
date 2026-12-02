@@ -126,6 +126,32 @@ test('清理：Discuz 水印判据不误删英文短句与无标点串', () => {
   assert.ok(out.includes('1 2 3 4'), '无标点数字串保留');
 });
 
+/* 2026-12-02 复审 P2-1：旧判据「≥2 个 token 带标点」把**标点密集但语义完整**的短 ASCII
+ * 行也判成水印 —— 独立行整行删除、段尾粘连截断，而清洗结果直接入库，误删不可恢复。
+ * 判据改为「混合 token（1 字母数字 + 1 标点）≥4 且标点种类 ≥3」。 */
+test('清理：Discuz 判据不误删算式与命令行（标点密集 ≠ 水印）', () => {
+  const math = cleanText('他低头算了一下：\n1 + 2 = 3\n然后写下了答案。', { collapseBlank: true });
+  assert.ok(math.includes('1 + 2 = 3'), '独立数学式被整行删掉（+ 与 = 正好凑够旧判据的 2 个带标点 token）');
+  assert.ok(math.includes('然后写下了答案'));
+
+  assert.equal(cleanText('命令 ls -l -a -h', { collapseBlank: true }), '命令 ls -l -a -h',
+    '段尾命令行被当成水印剥掉（-l/-a/-h 三个带标点 token）');
+
+  assert.equal(cleanText('a, b, c, d', { collapseBlank: true }), 'a, b, c, d', '单字母逗号列表');
+
+  // 标点种类只有一种：混合 token 再多也不算水印（真水印的标点是随机散布的）
+  assert.equal(cleanText('1. 2. 3. 4.', {}), '1. 2. 3. 4.', '同质标点（只有 .）不满足种类 ≥3');
+});
+
+test('清理：Discuz 三条真实水印仍整行删除（收紧判据不得放过）', () => {
+  const cases = [
+    '8 U. x; l% [0 S, e% I2 p',
+    ': f# ?& y+ z: }& N2 [, J0 D- s',
+    '( j2 c& E/ y: _  Z$ M; K$ R',
+  ];
+  for (const c of cases) assert.equal(cleanText(c, {}), '', '真水印必须整行删除：' + c);
+});
+
 test('清理：stripSite 关闭时 Discuz 水印保留', () => {
   const out = cleanText('8 U. x; l% [0 S, e% I2 p', { stripSite: false });
   assert.ok(out.includes('U. x'));
@@ -517,4 +543,22 @@ test('processBook：pattern none 透传（上传页的实际入口）', () => {
   assert.equal(r.chapters.length, 1);
   assert.equal(r.chapters[0].title, '透传书');
   assert.equal(r.detected, 'none');
+});
+
+/* 2026-12-02 复审 P3-1：三路候选曾各自整篇解码只为数 U+FFFD（24MB 实测 322ms / 798ms），
+ * 而这些值没有任何消费方 —— 整篇计数改为只对胜者做一次。这条测试同时钉住行为与实现：
+ * 少了实现护栏，下次「顺手补全 candidates」就会把四成耗时悄悄加回来。 */
+test('编码：整篇 U+FFFD 计数只对胜者做（候选只回排序依据）', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../public/js/cleaner.js', import.meta.url), 'utf8');
+  const i = src.indexOf('const cands = labels.map');
+  assert.ok(i > 0, '找不到三路候选声明');
+  const body = src.slice(i, i + 800);
+  assert.ok(!/countReplaced\(decodeText\(bin/.test(body), '三路候选不得逐候选整篇解码（应留到胜者上一次算完）');
+
+  const r = detectEncoding(new TextEncoder().encode('第一章 测试\n正文内容。\n第二章 继续\n更多正文。'));
+  assert.equal(r.encoding, 'utf-8');
+  assert.equal(r.replaced, 0, '胜者的 replaced 仍必须是精确的整篇口径');
+  assert.ok(r.candidates.every((c) => c.replaced === undefined), '候选只保留 {encoding, score}');
+  assert.ok(r.candidates.every((c) => typeof c.score === 'number'));
 });

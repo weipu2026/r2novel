@@ -314,6 +314,34 @@ function isUrlAdLine(l) {
 const SITE_BRACKET = /^[【\[（(][^】\]）)]{0,30}(?:笔趣阁|顶点|追书|搜读|小说阅读网|首发|无弹窗|阅读网址|欢迎访问|手机|请收藏|加入书签|收藏本站|下载txt|推荐票|月票|本书)[^】\]）)]{0,30}[】\]）)]?$/;
 /* 裸行站点广告：必须自带站点特征词，避免误伤「本书主角…」「月票好贵」这类正文 */
 const SITE_BARE = /^(?:本书(?:来自|由)|首发于|首发在|收藏本站|请收藏本站|下载txt)/;
+/* Discuz 论坛水印（2026-12-02 用户实报）：从 Discuz 帖子复制正文，每段末尾都粘一段
+ * 「单字符 + 空格」编码串（帖子 IP/时间的编码产物），段间也可能独立成行：
+ *   8 U. x; l% [0 S, e% I2 p              ← 独立行
+ *   …"那个项目。"1 S- W) T6 O* V: c9 w    ← 粘在段落引号后
+ * 结构特征：整串全 ASCII（[!-~]），token 均 ≤2 字符、以 1~2 个空格分隔、≥4 个 token。
+ * 误删护栏：要求 ≥2 个 token 带标点 —— 纯字母数字串（"to be or not to be"、"1 2 3 4"）不命中。 */
+const DZ_RUN_RE = /^[!-~]{1,2}(?: {1,2}[!-~]{1,2}){3,}$/;
+const DZ_PUNCT_RE = /[,.:;!?%$#@&*+=_/|~^<>{}[\]()'"\\-]/;
+const DZ_TRAIL_RE = /[　-〿一-鿿＀-￯‐-‧'"「」『』“”](?: {0,2}[!-~]{1,2}(?: {1,2}[!-~]{1,2}){3,})$/;
+function isDzRun(s) {
+  if (!DZ_RUN_RE.test(s)) return false;
+  let p = 0;
+  for (const t of s.split(/ {1,2}/)) if (DZ_PUNCT_RE.test(t)) p++;
+  return p >= 2;
+}
+/** 剥离段尾粘连的水印：锚定「水印首 token 紧跟在 CJK/标点/引号之后」，
+ *  锚字符本身保留（它是正文的一部分）。 */
+function stripDzTrail(l) {
+  const m = l.match(DZ_TRAIL_RE);
+  if (!m) return l;
+  let keep = 1; // 至少保留锚字符（正文的一部分）
+  const run = m[0].slice(1).replace(/^ {0,2}/, '');
+  // 引号被并进首 token（…。"1 S-… 的 " 紧贴水印首字符）时把它留下：
+  // 它是对话的收尾引号，不是水印（水印本身不含引号开头的 2 字符 token 也说得通，
+  // 但丢引号是实打实的正文损伤，宁多保一个字符）。
+  if (/^["'][!-~]$/.test(run.slice(0, 2))) keep = 2;
+  return isDzRun(run) ? l.slice(0, l.length - (m[0].length - keep)) : l;
+}
 
 export function cleanText(raw, opts = {}) {
   const o = { ...DEFAULT_CLEAN_OPTS, ...opts };
@@ -331,8 +359,13 @@ export function cleanText(raw, opts = {}) {
   let lines = text.split('\n').map((line) => line.replace(/[\t \u3000]+/g, ' ').replace(/\s+$/, '').replace(/^\s+/, ''));
 
   if (o.stripSite) {
-    lines = lines.filter((l) => {
-      if (!l) return true;
+    lines = lines
+      // Discuz 水印常粘在段落末尾（引号/CJK 之后），先剥尾巴再走整行过滤
+      .map((l) => (l ? stripDzTrail(l) : l))
+      .filter((l) => {
+        if (!l) return true;
+        if (isDzRun(l)) return false; // Discuz 水印独立行
+        if (/^本帖最后由.{0,40}?编辑$/.test(l)) return false; // Discuz 编辑标记行
       // URL 行：**只删「整行就是一个网址」**（可带书站前缀的括注）。
       // 旧判据是「行内出现 www./http:// 就删整行」，无长度与结构护栏 → 正文里任何提到网址的
       // 段落（角色发链接、贴微博、引用）整段消失，且 stripSite 默认开启（2026-10-06 审计 P1-2）。

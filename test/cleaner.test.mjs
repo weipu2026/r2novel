@@ -91,6 +91,46 @@ test('清理：站点残留行删除（URL 行 / 书站广告括注）', () => {
   assert.ok(out.includes('继续'));
 });
 
+test('清理：Discuz 论坛水印独立行删除', () => {
+  const src = [
+    '"苏芷,汇报一下这周的事。"我说,坐起身靠在床头。',
+    '8 U. x; l% [0 S, e% I2 p',
+    '',
+    '苏芷走回来,清了清嗓子。',
+    ': f# ?& y+ z: }& N2 [, J0 D- s',
+    '( j2 c& E/ y: _  Z$ M; K$ R',
+  ].join('\n');
+  const out = cleanText(src, { collapseBlank: true });
+  assert.ok(!out.includes('U. x'), '独立水印行应整行删除');
+  assert.ok(!out.includes('Z$ M'), '含双空格变体的水印行也应删除');
+  assert.ok(out.includes('汇报一下这周的事'));
+  assert.ok(out.includes('苏芷走回来'));
+});
+
+test('清理：Discuz 水印段尾粘连剥离（保留正文与收尾引号）', () => {
+  const out = cleanText('"周四,张局长凌晨四点十七分接到电话,第二天就同意了那个项目。"1 S- W) T6 O* V: c9 w', { collapseBlank: true });
+  assert.ok(!out.includes('T6 O*'), '粘连水印应剥离');
+  assert.ok(out.includes('那个项目。"'), '对话收尾引号必须保留');
+});
+
+test('清理：Discuz「本帖最后由…编辑」行删除', () => {
+  const out = cleanText('正文。\n本帖最后由 某某 于 2020-1-1 12:00 编辑\n下一段。', { collapseBlank: true });
+  assert.ok(!out.includes('本帖最后由'));
+  assert.ok(out.includes('正文。') && out.includes('下一段。'));
+});
+
+test('清理：Discuz 水印判据不误删英文短句与无标点串', () => {
+  const out = cleanText('She said: to be or not to be.\nHe is ok.\n1 2 3 4', { collapseBlank: true });
+  assert.ok(out.includes('to be or not to be'), '纯字母短句（无标点 token）保留');
+  assert.ok(out.includes('He is ok.'), '3 字符 token 不满足 ≤2 判据');
+  assert.ok(out.includes('1 2 3 4'), '无标点数字串保留');
+});
+
+test('清理：stripSite 关闭时 Discuz 水印保留', () => {
+  const out = cleanText('8 U. x; l% [0 S, e% I2 p', { stripSite: false });
+  assert.ok(out.includes('U. x'));
+});
+
 test('清理：数字小标题「1. xxx」保留（不被当 Markdown 有序列表删除）', () => {
   const out = cleanText('1. 初见\n他推开门。\n2. 重逢\n她笑了。', { stripMarkdown: true });
   assert.ok(out.includes('1. 初见'), '编号 1. 应保留');

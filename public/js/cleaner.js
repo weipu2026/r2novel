@@ -326,20 +326,25 @@ const SITE_BARE = /^(?:本书(?:来自|由)|首发于|首发在|收藏本站|请
  *   …透进来。 L8 B0 N |1 R8 C$ F8 r       ← 12-02 二次实报：含大量「字母+数字」token
  * 结构特征：整串全 ASCII（[!-~]），token 均 ≤2 字符、以 1~2 个空格分隔、≥4 个 token。
  *
- * 判据两级（2026-12-02 二次修正）：把每个 token 按字符类别归一成「形态」
+ * 判据三级（2026-12-02 三次修正）：把每个 token 按字符类别归一成「形态」
  *   字母→A、数字→9、标点→P，形态内排序去重：L8/B0→9A，|1→9P，C$/x'→AP，
  *   }&/@#→PP，N/r→A，8/3→9，(/}→P。
- *   ① 形态类别 ≥4 —— 真水印是随机编码产物，token 形态必然杂乱；
- *      算式 `1 + 2 = 3` 只有 9/P 两类，命令行 `ls -l -a -h` 只有 AA/AP 两类。
- *   ② 标点种类 ≥2 —— 挡住 `1. 2. 3. 4.`、`a, b, c, d` 这类同质标点的自然列表。
+ *   ① 形态类别 ≥3 —— 真水印是随机编码产物，token 形态必然杂乱；
+ *      算式 `1 + 2 = 3` 只有 9/P 两类，命令行 `ls -l -a -h` 只有 AA/AP 两类，
+ *      同质列表 `A1 B2 C3 D4` / `a1 b2 c3 d4` 只有 9A 一类。
+ *   ② 至少 1 个「字母+数字」token（9A）—— 编码产物必带这种组合；
+ *      `hi 2 ok !`（AA/9/P）形态够杂但没有它，属口语而非水印。
+ *   ③ token 数 ≥5 —— 真水印最短 5 个；`N2 O2 H2 O` 这类 4 token 化学式不命中。
  *
  * 历史：最初「≥2 个 token 带标点」把算式/命令行整行删（不可恢复）→ 改「混合 token
- * （1 字母数字+1 标点）≥4 且标点种类 ≥3」→ 又漏掉 L8/B0/R8 这类「字母+数字」token
- * 为主的新水印（用户 12-02 二次实报，7 段全漏）。形态多样性不挑 token 的具体组合，
- * 两侧都站得住。仍守「宁漏不误删」：漏了能手动删，误删回不来。 */
+ * （1 字母数字+1 标点）≥4 且标点种类 ≥3」→ 漏掉 L8/B0/R8 这类「字母+数字」token
+ * 为主的水印 → 改「形态 ≥4 + 标点 ≥2」→ 又漏掉 `D2 k2 E3 9 D`（形态 3 类、无标点）
+ * 与 `3 a$ X6 h8 O8 z8 o`（只有 $ 一种标点）。三版都栽在「用具体组合或标点种类划线」，
+ * 形态多样性 + 字母数字混合才是编码产物的稳定特征。
+ * 仍守「宁漏不误删」：漏了能手动删，误删回不来。 */
 const DZ_RUN_RE = /^[!-~]{1,2}(?: {1,2}[!-~]{1,2}){3,}$/;
-const DZ_SHAPE_MIN = 4; // token 形态类别下限（11 条真水印实测 4~5）
-const DZ_PUNCT_MIN = 2; // 不同标点字符下限（同质标点列表不命中）
+const DZ_SHAPE_MIN = 3; // token 形态类别下限（14 条真水印实测 3~5）
+const DZ_TOKEN_MIN = 5; // token 数下限（真水印最短 5；4 个的同质列表/化学式不算）
 const DZ_TRAIL_RE = /[　-〿一-鿿＀-￯‐-‧'"「」『』“”](?: {0,2}[!-~]{1,2}(?: {1,2}[!-~]{1,2}){3,})$/;
 function dzShape(t) {
   let s = '';
@@ -348,13 +353,18 @@ function dzShape(t) {
 }
 function isDzRun(s) {
   if (!DZ_RUN_RE.test(s)) return false;
+  const ts = s.split(/ {1,2}/);
+  if (ts.length < DZ_TOKEN_MIN) return false;
   const shapes = new Set();
-  const puncts = new Set();
-  for (const t of s.split(/ {1,2}/)) {
+  let alnumPair = false; // 至少一个「1 字母 + 1 数字」token：编码产物的强特征
+  for (const t of ts) {
     shapes.add(dzShape(t));
-    for (const ch of t) if (!/[A-Za-z0-9]/.test(ch)) puncts.add(ch);
+    if (!alnumPair && t.length === 2) {
+      if ((/[A-Za-z]/.test(t[0]) && /[0-9]/.test(t[1]))
+        || (/[0-9]/.test(t[0]) && /[A-Za-z]/.test(t[1]))) alnumPair = true;
+    }
   }
-  return shapes.size >= DZ_SHAPE_MIN && puncts.size >= DZ_PUNCT_MIN;
+  return shapes.size >= DZ_SHAPE_MIN && alnumPair;
 }
 /** 剥离段尾粘连的水印：锚定「水印首 token 紧跟在 CJK/标点/引号之后」，
  *  锚字符本身保留（它是正文的一部分）。 */

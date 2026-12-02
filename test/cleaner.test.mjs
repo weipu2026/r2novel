@@ -168,6 +168,23 @@ test('清理：二次实报 7 段 Discuz 水印全部清除（含字母+数字 t
   for (const c of runs) assert.equal(cleanText(c, {}), '', '整行水印必须删除：' + c);
 });
 
+/* 2026-12-02 三次实报：无标点 / 单标点变体。二次判据「形态 ≥4 + 标点 ≥2」分别
+ * 卡在两处：`D2 k2 E3 9 D` 形态只有 3 类且无标点；`3 a$ X6...` 只有 $ 一种标点。
+ * 三次判据：形态 ≥3 + 含「字母+数字」token（9A）+ token ≥5。 */
+test('清理：三次实报 3 段 Discuz 水印清除（无标点/单标点变体）', () => {
+  for (const c of ['D2 k2 E3 9 D', '0 b5 ^1 y4 a6 f7 R']) {
+    assert.equal(cleanText(c, {}), '', '整行水印必须删除：' + c);
+  }
+  assert.equal(cleanText('我皱起眉头。"她母亲怎么说?"3 a$ X6 h8 O8 z8 o', {}),
+    '我皱起眉头。"她母亲怎么说?"', '段尾粘连必须剥干净，正文与引号保留');
+});
+
+test('清理：形态判据不得误删口语短句与化学式', () => {
+  for (const s of ['hi 2 ok !', 'N2 O2 H2 O', 'A1 B2 C3 D4', 'a1 b2 c3 d4']) {
+    assert.equal(cleanText(s, {}), s, '护栏：' + s);
+  }
+});
+
 test('清理：水印自带 ASCII 引号时不得只剥半截（整行水印优先于段尾剥离）', () => {
   // 旧实现里 DZ_TRAIL_RE 把 x' 的引号当正文收尾锚，只剥后半截，残留 "/ x'"
   assert.equal(cleanText(`/ x' f5 G2 G" e% I6 @# w`, {}), '', '整行水印被段尾锚截断');

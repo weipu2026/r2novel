@@ -25,8 +25,8 @@ function newId() {
 
 const safeStr = (v, max = 200) => String(v == null ? '' : v).replace(/[\u0000-\u001f<>"'\\/]/g, '').slice(0, max).trim();
 
-/** 字数统计（去所有空白后计数）—— 实现单点在 shared-text.js 的 countWords，与前端 cleaner 同一份；
- *  此处以别名 wordsOf import，调用点（增量字数修正）保持原样。 */
+/** 字数统计（去所有空白后计数）—— 实现单点在 shared-text.js 的 countWords，与前端 cleaner 同一份。
+ *  本文件不 import 它：增量字数修正已移到 api/chapters.js（那里以别名 wordsOf 引入）。 */
 
 /* ---------------- 书架索引：v2 分片存储（千本级写放大消除 + 损坏自愈） ----------------
  * v1 是单文件 meta/index.json，任何一本书的任何改动都要全量重写（千本 ≈300KB/次），
@@ -78,15 +78,17 @@ async function probeIdxRoot(store) {
   try {
     probe = await getWithEtag(store, KEY_IDX.root);
   } catch {
-    return { shards: 0, opts: undefined }; // 读失败：不复用、不判超限（别把「没读到」当「不存在」）
+    return { shards: 0, opts: undefined, raw: null }; // 读失败：不复用、不判超限（别把「没读到」当「不存在」）
   }
   const raw = probe ? probe.text : null;
   const opts = { rootRaw: raw, rootEtag: probe ? probe.etag : null };
   const root = raw != null ? tryParseJson(raw) : null;
-  if (looksRoot(root)) return { shards: Number(root.shards), opts };
+  // raw 始终是**主 root 那次读**（不是 bak）：指纹只能基于主 root 的 etag 建，
+  // 主 root 损坏时应当 fp=null 让 openIndex 走自愈，而不是拿 bak 的 etag 冒充。
+  if (looksRoot(root)) return { shards: Number(root.shards), opts, raw: probe };
   const bak = await getWithEtag(store, KEY_IDX.rootBak).catch(() => null);
   const rb = bak ? tryParseJson(bak.text) : null;
-  return { shards: looksRoot(rb) ? Number(rb.shards) : 0, opts };
+  return { shards: looksRoot(rb) ? Number(rb.shards) : 0, opts, raw: probe };
 }
 
 /** 探测 root 分片数是否超熔断线。返回超限时的分片数（0 = 未超限 / 探不出）。
@@ -263,6 +265,22 @@ function makeHandle(store, root, shards, opts = {}) {
   let rootBakUsable = !!looksRoot(parsedRootRaw) && parsedRootRaw.shards > 0;
   if (reconcileIdx(root, shardBooks, shardNo, shardRaw, dirty, !!opts.partial, opts.prunable !== false)) rootDirty = true;
 
+  // ── 直通拼接资格（2026-12-03）──────────────────────────────────────────────
+  // /api/books 的响应形状与分片文件形状几乎一样（都是 `{"books":[...]}`），把各片内层切片
+  // 拼起来就能免掉「parse 全部 → 再 stringify」那一趟（千本实测 9.4ms → 1.8ms，占满 10ms
+  // CPU 预算里的一大块）。捷径的正确性依赖三件事，任一不成立就必须退回正常解析路径：
+  //   ① 构造期对账**什么都没改**：死指针摘除会改 root.map（rootDirty），跨片重复副本会从
+  //      shardBooks 里删条目（只进 dirty，**不改 rootDirty**——所以必须两个都查）；
+  //   ② 没有缺失/损坏的片（raw 不是字符串）；
+  //   ③ 每片原文确实是 `{"books":[` … `]}` 的形状（历史数据/手工改过的盘面不必假设）。
+  // 另外任何一次 save 之后内存态与原文就不再一致 → saveOnce 里置 null。
+  const splicable =
+    !rootDirty &&
+    dirty.size === 0 &&
+    shardRaw.length > 0 &&
+    shardRaw.every((r) => typeof r === 'string' && r.startsWith('{"books":[') && r.endsWith(']}'));
+  let spliceTexts = splicable ? shardRaw.slice() : null;
+
   const siOfShardNo = (n) => shardNo.indexOf(n);
 
   // 冲突重试时用哪套「打开参数」重读盘面：与首次调用**同模式**（single 保持 single，不让单书
@@ -276,6 +294,11 @@ function makeHandle(store, root, shards, opts = {}) {
 
   const h = {
     shardCount: root.shards, // 全量分片数（diag 等预算敏感方核算子请求用）
+    /** 各分片原文（构造期快照），仅在「可以安全直通拼接」时非 null；详见上方 splicable 注释。
+     *  调用方拿到后**不要**再解析或改写，只按 `{"books":[`(10) 与 `]}`(2) 切片拼响应。 */
+    get spliceTexts() {
+      return spliceTexts;
+    },
     root, // 预算敏感调用方（批量/标签）读 map 核算分片跨度用；勿直接改
     get books() {
       if (opts.single) throw new Error('单书模式无全量 books（应改用 full 模式）');
@@ -406,6 +429,8 @@ function makeHandle(store, root, shards, opts = {}) {
   /** 真正的落盘（原 save 主体）。被 save 包在 try 里以处理 CAS 冲突重放；单独拿出来是因为
    * 函数声明会提升，可以写在 return 之后，把「冲突重放」与「写序铁律」两件事分开表述。 */
   async function saveOnce(bak) {
+      // 只要写盘一次，构造期那份原文快照就与内存态不一致了 → 直通拼接作废（见 splicable）。
+      spliceTexts = null;
       // 写序铁律（2026-09-16 审计修复）——**指针(root)先落、数据(分片)后落**。
       // 这里是「更新」路径，与 migrateV1（首次创建）的写序**相反**，不要照抄那边：
       //   · 数据先、指针后 + 指针写失败 → 磁盘「数据新、指针旧」。全量加载只到旧 shards，
@@ -526,7 +551,8 @@ function makeHandle(store, root, shards, opts = {}) {
 /** 读单个分片（带 bak 回落）。两级都坏 → broken（raw=undefined）：调用方 save() 会拒绝覆盖，
  * 书的 meta 本体仍在 R2，经「检查残留→无主书→移入回收站→恢复」可重建索引条目。
  * 两级**都不存在**（missing）→ 同样 raw=undefined，但语义是「没有内容可丢」，允许重新写入。 */
-/** 索引并发冲突：CAS 版本已变（有人先写了）。必须由 withIdxRetry 捕获后重读重放，不该冒到 HTTP 层。 */
+/** 索引并发冲突：CAS 版本已变（有人先写了）。重放做在 makeHandle.save() 内部（opLog，见下），
+ *  调用方不用各自捕获 —— 本标识只用于 save() 内部区分「可重放冲突」与真实故障。 */
 const idxConflict = (what) => Object.assign(new Error('索引并发冲突（' + what + '）'), { code: 'IDX_CONFLICT' });
 const isIdxConflict = (e) => !!e && e.code === 'IDX_CONFLICT';
 
@@ -553,4 +579,4 @@ async function loadIdxShard(store, n) {
  * root 首次落盘没有「写前状态」→ 不写 root bak（自愈链有「由分片重建」兜底）。 */
 
 /* 供其他模块 / router.js 使用（集中导出，避免改动声明行） */
-export { isSafeId, newId, safeStr, looksRoot, readIndex, probeIdxRoot, shardCapExceeded, readTrash, inTrash, parseTrash, updateTrash, readIndexRaw, indexHas, makeHandle, isIdxConflict, loadIdxShard };
+export { IDX_SHARD_CAP, isSafeId, newId, safeStr, looksRoot, readIndex, probeIdxRoot, shardCapExceeded, readTrash, inTrash, parseTrash, updateTrash, readIndexRaw, indexHas, makeHandle, isIdxConflict, loadIdxShard };

@@ -7,22 +7,95 @@
 
 import { TRASH_DAYS, CHAPTER_MAX, TAG_MAX } from '../../public/js/shared-const.js';
 import { normTitle } from '../../public/js/shared-text.js';
-import { json, readJsonBody } from '../core/base.js';
-import { KEY } from '../core/const.js';
+import { json, readJsonBody, getWithEtag } from '../core/base.js';
+import { KEY, KEY_IDX } from '../core/const.js';
 import { putStatus } from '../store/book.js';
 import { indexEntryFromMeta } from '../store/entry.js';
 import { openIndex } from '../store/open.js';
 import { safeStr, shardCapExceeded, readIndex, newId } from '../store/shard.js';
+import { PRIVATE_CC, idxFingerprint, etagOf, ifNoneMatch, notModified, memoGet, memoSet, l2Get, l2Put } from './idx-cache.js';
 
 /* ---------------- 书架 / 建书 ---------------- */
 
 
-/** 书架摘要（含置顶与进度镜像；排序由前端负责） */
-async function apiBooks(store, env) {
-  const idx = await openIndex(store);
+const BOOKS_HEAD = '{"books":['; // 与 JSON.stringify({books}) 的前缀逐字节一致
+const BOOKS_TAIL = '],"trashDays":'; // 半截尾：后面接数值与 '}'
+
+const booksResp = (body, etag) =>
+  new Response(body, {
+    status: 200,
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': PRIVATE_CC,
+      ...(etag ? { etag } : {}),
+    },
+  });
+
+/**
+ * 书架摘要（含置顶与进度镜像；排序由前端负责）。
+ *
+ * 三级命中全在 idx-cache.js（指纹 = root etag + 逐片 etag）：304 短路 → L1 isolate → L2 Cache API。
+ * 1000 本 / 4 片实测（本机 D2000，含测试桩自算 SHA-1 的开销）：miss 10.0ms、命中 200 4.1ms、
+ * 304 2.8ms 且 0 字节。真实 R2 的 etag 随 head 由服务端给，不付那 ~2.2ms 哈希 → Worker 上
+ * 304 约 0.3–0.5ms CPU。别照着 4.1 / 2.8 去做容量规划。
+ * 自愈链没有消失：任何写操作后片 etag 变 → 指纹变 → 下一次读必然 miss，照常对账；
+ * 只是把「每次读都对账」降为「每次写后都对账」。
+ */
+async function apiBooks(store, env, req) {
   // #144 P2-7：回收站保留期以服务端生效值为准（env.TRASH_DAYS 可覆盖默认），前端徽章/确认
   // 文案不再硬编码 shared-const 的默认值 —— 运维调整后「剩 N 天」才不会系统性说谎。
-  return json({ books: idx.books, trashDays: Number(env.TRASH_DAYS) || TRASH_DAYS });
+  const trashDays = Number(env.TRASH_DAYS) || TRASH_DAYS;
+
+  // 先探 root：拿 etag + 片数（1 次读）。root 缺失（新装 / v1 迁移前）或形状不对 → fp=null，
+  // 直接走完整 openIndex，迁移 / 自愈都在那里面。
+  const probe = await getWithEtag(store, KEY_IDX.root);
+  const fp = await idxFingerprint(store, probe);
+  // ⚠️ salt 必须带 trashDays：它不进指纹却会改响应体，漏了就是「改了 env，客户端永远看不到新值」。
+  const etag = fp ? etagOf(fp, 'd' + trashDays) : null;
+  const key = fp ? fp + '|d' + trashDays : null; // L1/L2 的键：指纹 + 所有会影响 body 的 env 值
+
+  // ① 304 短路：指纹 + salt 唯一决定响应体，客户端带回来的 If-None-Match 命中就说明它手里
+  //    那份正是本次要生成的字节 —— 不解析、不构造 body、不查缓存，直接回 304。
+  if (etag && ifNoneMatch(req, etag)) return notModified(etag);
+
+  // ② L1 isolate 单槽
+  const memoBody = memoGet('books', key);
+  if (memoBody != null) return booksResp(memoBody, etag);
+
+  // ③ L2 Cache API（本地无 caches 时静默跳过，功能不受影响）
+  const l2Body = await l2Get('books', key);
+  if (l2Body != null) {
+    memoSet('books', key, l2Body);
+    return booksResp(l2Body, etag);
+  }
+
+  // miss：正常路径。probe 复用给 openIndex（省 1 次 root 读），对账/自愈全在它里面，一行未动。
+  const idx = probe ? await openIndex(store, { rootRaw: probe.text, rootEtag: probe.etag }) : await openIndex(store);
+
+  // 直通拼接（2026-12-03）：分片文件本身就是 `{"books":[...]}`，响应的形状也一样，
+  // 于是「parse 成对象 → 拼数组 → 再 stringify」这一整趟可以省掉，直接把各片内层拼起来。
+  // 实测（1000 本 / 4 片，本机口径）：整个 handler 20.5ms → 17.2ms；其中响应构造这一段
+  // 单独看是 3.6ms → 0.34ms（剩下的开销是 openIndex 的 JSON.parse，那部分没动）。
+  // spliceTexts 为 null 表示**这次不能走捷径**（构造期对账改过东西 / 有坏片 / 形状不符），
+  // 此时退回原来的「解析 + 序列化」：正确性永远优先，捷径只是省 CPU。
+  let body;
+  const texts = idx.spliceTexts;
+  if (texts) {
+    // 内层切片：去掉 `{"books":[`（10 字节）与 `]}`（2 字节）。这两处已在 makeHandle 用
+    // startsWith/endsWith 校验过，这里切片不会越界。
+    // 注意**不要**改成 Uint8Array 分块流式（实测 28ms，比解析还慢——TextEncoder 把 320KB
+    // 重新编码一遍比这趟 stringify 更贵）。
+    const P = BOOKS_HEAD.length;
+    const parts = new Array(texts.length);
+    for (let i = 0; i < texts.length; i++) parts[i] = texts[i].slice(P, texts[i].length - 2);
+    body = BOOKS_HEAD + parts.join(',') + BOOKS_TAIL + JSON.stringify(trashDays) + '}';
+  } else {
+    body = JSON.stringify({ books: idx.books, trashDays });
+  }
+
+  memoSet('books', key, body);
+  await l2Put('books', key, body);
+  return booksResp(body, etag);
 }
 
 /**

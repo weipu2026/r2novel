@@ -49,6 +49,9 @@ function currentCleanOpts() {
  * 先发起的那轮在 await 之后必须作废，否则会用旧字节的结果覆盖新会话的预览
  *（症状：换了文件，预览里还是上一本的内容）。 */
 let previewGen = 0;
+/** 忙碌遮罩归属哪一轮（2026-12-03 审计）：作废轮在 finally 无条件 busyDone() 会把新一轮
+ *  刚立起的遮罩一起撤掉 —— 用户以为就绪、实际仍在 Worker 里解析，表现为「卡住没反应」。 */
+let maskGen = 0;
 
 export async function runPreview() {
   const sess = upSession.current(); // 本函数作用域内下方已有 const cur（当前编码），故这里用 sess
@@ -77,12 +80,20 @@ export async function runPreview() {
   let r;
   if (needsWorker(sess.bytes)) {
     const showMask = !upSession.isImporting();
-    if (showMask) busy(null, `正在解析 ${(sess.bytes.length / 1048576).toFixed(1)} MB…`);
+    if (showMask) {
+      maskGen = gen; // 遮罩归属本轮（见 maskGen 声明处）
+      busy(null, `正在解析 ${(sess.bytes.length / 1048576).toFixed(1)} MB…`);
+    }
     try {
       r = await processBookOff(sess.bytes, task);
-    } finally {
-      if (showMask) busyDone();
+    } catch (e) {
+      if (showMask && maskGen === gen) busyDone(); // 失败必须撤，否则遮罩永久卡住
+      if (e && e.cancelled) return; // 登出/换会话：静默作废，别弹「清洗失败」
+      throw e;
     }
+    // 只撤属于本轮的遮罩：新一轮已立起自己的遮罩（maskGen 变了）时不撤，
+    // 否则会把它的遮罩一起收掉（2026-12-03 审计）。
+    if (showMask && maskGen === gen) busyDone();
     // await 期间用户换了文件 / 又发起了一轮 → 这轮结果作废
     if (gen !== previewGen || upSession.current() !== sess) return;
   } else {
@@ -93,7 +104,7 @@ export async function runPreview() {
   if (fit.extra > 0) r.fitNote = `含 ${fit.extra} 个超大单章，已自动分段`;
   r.chapters = fit.chapters;
   sess.preview = r;
-  sess.cleanOpts = cleanOpts;
+  // 不把 cleanOpts 存回会话（2026-12-03 审计）：全仓无任何读取方，是旧会话形状的残留字段。
   const ms = Date.now() - t0;
 
   // 编码下拉：只在该出手时才出现 ——

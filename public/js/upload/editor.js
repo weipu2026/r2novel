@@ -116,6 +116,17 @@ export async function openChapterEditor(b) {
   $('#ceDone', els.modalBox).addEventListener('click', finishChapterEditor);
   ceStatRefresh(ceGen);
   renderCeList(ceGen);
+  // Esc / 点遮罩关闭时也要收尾（2026-12-03 审计）：收尾只绑在 #ceDone 上会漏掉这两条路径，
+  // 服务端已改而书架卡片仍显示旧章数/字数。钩子由 app.js 的 modalDismiss 在 closeModal 前回调。
+  host().setModalCloseHook(() => {
+    host().setModalCloseHook(null); // 立即摘掉，防重复
+    const { id, dirty } = ceState;
+    ceGen = 0;
+    // ⚠️ 不能直接 ceCollect：此刻可能还有「保存正文 / 插章 / 删章」在飞（Esc 与点遮罩不受
+    // ceApplyLock 约束，锁只禁用按钮）。在飞时立刻 loadShelf 读到的是**写之前**的摘要，
+    // 而且会抢在失败之前弹「已保存」——与随后那条「保存失败：…」自相矛盾。等锁归零再收。
+    ceCollectWhenIdle(id, dirty);
+  });
 }
 
 function ceBusy(text, gen) {
@@ -414,12 +425,33 @@ async function refreshCeFromServer(gen) {
   renderCeList(gen);
 }
 
+/** 关闭收尾（「完成 / Esc / 点遮罩」三条路径共用，2026-12-03 审计）：
+ *  刷新书架摘要 + 提示离线整本要重新同步。只有 dirty 才需要。
+ *  fire-and-forget：弹层要立刻关，别让用户干等 loadShelf 的往返。 */
+function ceCollect(id, dirty, quiet = false) {
+  if (!dirty) return;
+  host().loadShelf().catch(() => {});
+  if (quiet) return; // 关窗时还有写在飞：成功/失败的反馈由那条写自己负责，别抢着说「已保存」
+  // 离线信息读失败也仍要提示「已保存」（旧实现 catch 返回 null 走同一分支）。
+  offline.getBook(id).catch(() => null).then((off) => {
+    toast(off ? '已保存。若曾下载离线整本，请到阅读页重新 ⤓ 离线 同步' : '已保存', 2800);
+  });
+}
+
+/** 等写到落再收尾：最多等 5s（25×200ms）。只是等一次 PATCH 的往返，不会长期挂着；
+ *  超时也照常刷新书架（宁可拿到可能偏旧的一次，也别让卡片一直停在写之前）。 */
+function ceCollectWhenIdle(id, dirty, tries = 0) {
+  if (ceLock > 0 && tries < 25) {
+    setTimeout(() => ceCollectWhenIdle(id, dirty, tries + 1), 200);
+    return;
+  }
+  ceCollect(id, dirty, tries > 0);
+}
+
 async function finishChapterEditor() {
+  host().setModalCloseHook(null); // 走「完成」就不再让关闭钩子重复收尾
   const { id, dirty } = ceState;
   ceGen = 0; // 先复位世代：closeModal 之后本弹层的所有在飞写都作废
   host().closeModal();
-  if (!dirty) return;
-  await host().loadShelf().catch(() => {});
-  const off = await offline.getBook(id).catch(() => null);
-  toast(off ? '已保存。若曾下载离线整本，请到阅读页重新 ⤓ 离线 同步' : '已保存', 2800);
+  ceCollect(id, dirty);
 }

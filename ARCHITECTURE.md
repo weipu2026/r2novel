@@ -2,7 +2,7 @@
 
 > 本文档是**随仓库走的显性契约**：无论谁（另一台电脑的你、未来的你、AI 辅助）改这份代码，
 > 先读这一页。核心原则：**这里列的守卫与约束是历次实测踩坑换来的，改动时只许搬移、不许重写。**
-> 最后更新：2026-09-15（索引 v2 分片 + SW 门禁 + 部署后核验落地之后）。
+> 最后更新：2026-12-03（全站审计：乐观写竞态 / 缓存失效 / 关闭收尾 / 批量软删顺序 / 进度钳制等修复落地之后）。
 
 ## 1. 全站地图
 
@@ -35,10 +35,11 @@ public/
       payload.js (23)     建书 payload 的单一组装点（单文件上传与批量导入共用）
       editor.js (413)     编辑章节弹层（就地改标题/正文/插删章）
       rewash.js (28)      重洗确认 + 转交上传链路
+    panels/diag.js (220)  残留检查面板（2026-12-03 自 app.js 拆出；宿主能力经 diagCaps() 注入，不 import app.js）
   css/style.css (1,188) 设计令牌化完毕（--accent 等），断点两套：移动 / ≥900px 桌面
 scripts/dev-server.mjs  本地 :8088，自动读 .dev.vars；R2NOVEL_DATA=<不含斜杠的相对名> 换数据目录
 scripts/verify-deploy.mjs 部署后核验：拉生产静态文件与仓库哈希比对（CI 最后一步自动跑）
-test/                   598 项单测（49 文件；index-shards.test.mjs = 分片专项；_dom-stub.mjs = 前端 UI 模块的零依赖 DOM 桩）；.ui-tests/（gitignored）多套 Playwright 回归
+test/                   676 项单测（55 文件；index-shards.test.mjs = 分片专项；_dom-stub.mjs = 前端 UI 模块的零依赖 DOM 桩）；.ui-tests/（gitignored）多套 Playwright 回归
 数据布局（R2）: meta/idx/{root,s<N>}.json(+.bak) 书架索引 v2 分片 + meta/<id>.json + meta/sec/st/<id> + text/<id>/<key>.txt
                 + raw/<id>.txt + progress/<id>.json + meta/trash.json + meta/index.json(v1 冻结快照)
 ```
@@ -137,7 +138,7 @@ test/                   598 项单测（49 文件；index-shards.test.mjs = 分�
   `ceBusy('')` **之后**，写在之前会被解锁悄悄覆盖。editor.js 的「保存本章」栽在这 —— 保存成功后
   按钮被重新解锁，再点就对**零变化**内容发一次 PATCH（正文对象重写 + `cleanVer` 空转 +1 + 索引写）。
   也不能提到 `ceBusy` 之前：那样失败重试会被永久禁用（比原缺陷更严重）
-- **弹层世代令牌对 upload/ 域开放**（`modalGen`/`modalTake`，经 `initUpload` 注入）：editor.js
+- **弹层世代令牌对 upload/ 域开放**（`modalGen`/`modalTake`，经 `uploadCaps()` 注入）：editor.js
   每个动作都是「先 await 服务端、再照返回值写 DOM」，用户中途 Esc / 点遮罩关弹层
   （`modalDismiss → closeModal`）时 `$()` 返回 null，在 null 上写 textContent 抛 TypeError 被 catch
   吞成「保存失败 / 插入失败」——服务端其实已成功，而「插入失败」会诱导用户重试（真插两次）。
@@ -147,6 +148,127 @@ test/                   598 项单测（49 文件；index-shards.test.mjs = 分�
 - **正文编辑态必须分「基线」与「草稿」两层存**（`ceBase` / `ceDraft`）：合成一个缓存会让
   「插章/删章整表重绘」后的未保存改动静默丢失，且重绘后重新展开不回填（空白框 —— 在其中输入
   再保存等于把整章正文替换掉）。「保存本章」可点判据 = 草稿存在且 ≠ 基线
+
+**模块拆分与宿主能力（2026-12-03 起）**
+- `upload/` 与 `panels/` 一律**不 import app.js**，需要宿主能力时走 `host().xxx()`；注入表分别在
+  `uploadCaps()` 与 `diagCaps()`。理由不只是怕循环依赖：直接 import 会让拆出去的代码仍随
+  app.js 一起加载，拆分就只剩个文件形状
+- **注入的世代令牌必须是取值函数**（`modalGen`），**不能传 `modalSeq` 变量**：跨模块读变量拿到的
+  是拆分那一刻的快照，之后弹层换了它还是旧值 → 迟到的扫描/保存结果会把别人的弹层整块顶掉。
+  2026-12-03 拆 diag 面板时踩过，`review-fix146` 的 P3-6 现在钉的就是 `host().modalGen()`
+- 新增任何 `public/js/**` 文件必须同步 `sw.js` 的 SHELL 或 LAZY，否则 check.mjs ⑤ 报 SW MISSING
+  （离线时该模块 404）。反过来：标进 LAZY 的模块**不得**出现在静态 import 图里，否则它其实是首屏
+  依赖，「懒加载」只是骗门禁
+- check.mjs 的 HOST CALL 规则**只扫 `upload/`**。`panels/` 由
+  `test/perf-2026-12-03.test.mjs` 的「`host()` 调用 ⊆ `diagCaps()`」补上同一语义 —— 新增
+  panels 模块时，把该用例的源文件指过去，别让它静默空转
+- **书架列表暂不做虚拟化/分批渲染**（2026-12-03 评估后决定）：几十本时 `innerHTML` 全量重建
+  无感，按 200 本阈值写分支等于留一段永不执行、也无测试覆盖的死代码。
+  **触发条件**：书架 >200 本且实测 `renderShelf` 单次 >50 ms。届时优先做「服务端分页 +
+  服务端排序」——书架的 `1+K` 次 R2 读在千本时已接近 10 ms CPU 上限，纯前端虚拟化绕不过它
+
+**状态与并发（2026-12-03 全站审计）**
+- **乐观写必须参与 `shelfSeq`**：`safePatch`/`markReadDone` 先改本地再发 PATCH，期间并发 `loadShelf`
+  的 GET 可能先返回并把 `books` 换成服务端旧值 → 星标/读完角标「点了又变回去」，且错误值写进快照。
+  成功分支必须比对进入时的 `gen`，变了就重新叠加 patch，别无脑写当前 `books`
+- **单本删除要失效 `tagCache` 并校正 `ui.tag`/`ui.author`**：其余写路径都经 `loadShelf` 清缓存，
+  唯独这条漏 —— 某标签只剩一本时删掉它，标签云仍显示旧计数、筛选残留导致「没有匹配的书」
+- **章节编辑器的关闭收尾必须覆盖全部四条路径**（完成 / Esc / 点遮罩 / 被顶掉）：收尾只绑
+  `#ceDone` 时，Esc/遮罩关闭后服务端已改、书架卡片还显示旧章数/字数。统一走 `modalCloseHook`
+- **登出必须清模块级内存态**：`colorCache`、`reader.state.pref` 都不在 `local.clearAll()` 的范围内，
+  不单独复位会在共享设备上残留书名/阅读偏好（下一用户一动控件还把旧偏好写回 localStorage）
+- **批量剪选下沉为纯函数 `store.pruneSelection`**：筛选变化后不剪选，用户换关键词再点删除会
+  连带删掉视野外的书 —— 这段逻辑必须在单测里真正执行，不能内联在 `renderShelf` 里
+- **章节读取必须并发取「状态副档 + 正文」**（`apiChapter` 的 `Promise.all`）：副档只决定错误码
+  （404/409），不决定正文要不要读，串行等于每次翻页白付一整轮 R2 往返。代价是 creating/已删时
+  多读一次正文（多 1 次 Class B）；**但 creating 态必须仍返回 409、绝不回吐已读到的正文**。
+  `test/perf-2026-12-03.test.mjs` 两头都钉：并发峰值 ≥2、正常路径读次数仍为 2
+
+**千本规模与免费额度（2026-12-03 性能改造）**
+- **`IDX_SHARD_MAX` 不得调回 500**：写传播半径 = 单片书数，PATCH/进度落盘只重写所在那一片。
+  实测每本索引摘要约 248B → 250 本/片 ≈ 61KB、500 本/片 ≈ 121KB，1000 本时一次星标的
+  服务端 stringify 从 7.2ms 降到 4.1ms。读总量与片大小无关（1+K 子请求，K=ceil(N/250)）。
+  调小只影响**此后**的新增（满片追加才对半拆），存量片不会立刻重分 —— 这是刻意的，
+  免得一次发布触发全库重写。`test/perf-2026-12-03.test.mjs` 钉了 `<= 250` 与「只写一片」
+- **PATCH 必须回吐改完的索引摘要**（`{ ok, book }`），客户端 `applyServerBook()` 就地合并，
+  **不得再 `loadShelf()`**：千本时整份书架 321KB，为改一个标签重拉一次纯属浪费，且重拉会先用
+  旧快照把界面画回去一遍。两处细节：`readDone` 的「清除」在 JSON 里会整个消失，服务端必须
+  显式回 `null`；合并后必须再过一次 `withLocalProg` —— index 的 `prog` 只在换章时写，
+  直接覆盖会让章内滚动进度倒退。老服务端（无 `book` 字段）保留 `loadShelf` 兜底
+- **`/api/books` 直通拼接只在「内存态 == 盘上原文」时可用**：分片文件与响应形状同为
+  `{"books":[...]}`，切片拼接省掉「parse → 拼数组 → stringify」一趟（1000 本实测 20.5→17.2ms，
+  本机口径）。三个闸口缺一不可：`!rootDirty`（死指针摘除改了 map）、`dirty.size === 0`
+  （**跨片重复副本只进 dirty、不改 rootDirty**）、每片原文 `startsWith('{"books":[') && endsWith(']}')`。
+  另外任何一次 `save()` 都要把快照置 null（内存态已变）。别改成 `Uint8Array` 分块流式：
+  实测 28ms，比解析还慢
+- **书架响应两级缓存的失效判据是「指纹」＝ root etag + 逐片 headEtag，绝不能只看 root**：
+  第一版只拿 root etag 当判据，被自己的测试当场证伪——PATCH/进度/星标这些**最高频的写**只改
+  分片内容，root.json（v/shards/map）字节不变 → etag 不变 → 缓存把旧书架吐回去（实测盘上
+  star=true、GET 返回 false）。逐片 `headEtag`（新 store 原语，三端同构；R2 head 与 get 同价
+  Class B，省的是几百 KB 流读取）后指纹才精确。L1 是 isolate 单槽（生产 store 每请求重建，
+  不能按 store 键控），L2 是 Cache API + 合成内部 URL（`books.internal.invalid`，绝不用真实
+  路径，否则边缘缓存按公开 URL 命中 = 私人书架公开）。命中路径 1000 本零 parse：本机 4.7ms
+  （其中 ~2ms 是测试 mock 自算 sha1，真实 R2 的 etag 随 head 由服务端返回）→ 折 Worker 约
+  1.4ms（整 handler 口径，本端点增量仅 0.2–0.3ms）；任何写后片 etag 变 → 指纹变 → 下次必 miss
+  照常对账。★ 两条例外纪律：**headEtag 抛错必须降级成 miss**（少一次命中只是慢，抛上去是书架
+  500）；**fp 为 null 时把槽置空而不是存 null 指纹**（否则顶掉上一份有效槽，白多一次全量）。
+  ★ 别顺手给 OPDS 加同样指纹：它 miss 是 1+K 次 get，再加 K 次 head = 1+2K，40 片时 81 > 50
+  子请求硬顶。books 能加，是因为命中把原本那 K 次 get 换成了 K 次 head，操作数不变
+- **指纹有子请求预算上限 `FP_MAX_SHARDS = 22`，超了就整体放弃（fp=null）**：命中 1+K、miss
+  1+2K，再加 ≤2 次 Cache API；1+2K+2 ≤ 46 ⇒ K ≤ 22（≈5500 本）。**miss 路径的 1+2K 是本轮引入的
+  真实代价**（原来只有 1+K），不设这条线，K>24 的库第一次读就会撞 50 硬顶报错。单测把
+  「0 次 head」与「边界内逐片 head」都钉住了，别改成「尽量算一算」
+- **ETag / 304 的三条硬约束**（2026-12-03 晚）：
+  ① **响应头必须是 `private, no-cache`，不能是 `no-store`** —— no-store 让浏览器根本不存响应，
+     它就不会发 `If-None-Match`，304 永远不触发。代价是私人书架可能落到用户磁盘缓存（已确认接受），
+     换来千本每次刷新 267KB → 0 字节
+  ② **ETag 必须把「不进指纹但会改 body」的 env 值拼进 salt**（书架＝`trashDays`）。漏了就是
+     运维改 TRASH_DAYS 后客户端永远看不到新值——指纹没变，304 一直命中。专属用例钉住
+  ③ **304 判断必须早于 L1，不能被 L1 遮住**：L1 命中会返回 200 + 267KB，把 304 的机会吃掉。
+     次序是「指纹 → 304 → L1 → L2 → miss」，反向验证：把 304 挪到 L1 之后，3 条用例立刻变红
+  （`if-none-match` 用弱比较、支持 `*` 与逗号列表；ETag 里不能有逗号，否则被列表语法切碎）
+- **`/api/tags` 不再为首屏标签 chips 而全量解析索引**：标签计数就在 `books` 每条的 `tags` 里，
+  `store.countTags()` 本地派生（排序与 `apiTagsList` 逐项一致，同次数按拼音）。
+  ⚠️ `refreshPresetTags()` 必须排在 `loadShelf()` **之后** —— 反了就是拿上一版书架派生，chips 落后一次操作
+- **`resetPref()` 只许在登出调用，绝不能放进 `closeReaderIfLoaded()`**（2026-12-03 上线前审计）：
+  那个函数也被 `onNavBack`（阅读器「返回书架」）调用，放进去等于每读一章返回一次就把字号/主题/
+  行距重置回默认；而 `resetPref` 不写 localStorage，刷新又"恢复"——表现为「设置时灵时不灵」。
+  用例是双向断言：`finishLogout` 必须有、`closeReaderIfLoaded` 必须没有
+- **PATCH 回吐摘要就地合并后必须 `shelfSeq++`**：不再重拉整份书架之后，「在 PATCH 之前发起」的
+  那次 `loadShelf` 只要在合并**之后**返回，它就是「最后发起的一次」，世代校验放行 → 刚保存的
+  书名/标签/作者被整体换回旧值。推进世代 = 宣布更早发起的读都已过期；之后发起的读仍照常赢
+- **上传链路只有 `cancel()` 能真正刹车，`clear()` 不行**：`clear()` 只丢会话对象，批量导入循环
+  下一轮 `begin()` 会重建会话继续跑（每本 401、正文重新读进内存、最后在登录页弹「失败 N 本」）。
+  `cancel` 是不可逆闩锁，只在 `handleFiles` 入口 `resume()`；**别把复位放进 `begin()`**——
+  循环自己的 begin 会把登出刚设的闩锁清掉。且 `disposeUpload()` 必须排在
+  `await offline.clearAll()` **之前**（那个 await 是三次 IDB 事务，窗口内会话还活着）
+- **Cache API 的副本带的是 `max-age`（不带就存不进去），命中时不许原样 return**：OPDS 的
+  `cache.match()` 结果必须重包一层 `no-store` 再给客户端，否则私人书目被浏览器/中间层留 60s。
+  ⚠️ 重包时用模块级 `OPDS_CT`，别引用函数体后面才声明的局部常量（命中路径会先求值 → TDZ 500）
+- **章节编辑器关窗（Esc/点遮罩）不受 `ceApplyLock` 约束**：有写在飞时不能立刻 `loadShelf`
+  （读到的是写之前的摘要，还会抢在失败之前弹「已保存」）。`ceCollectWhenIdle()` 等锁归零再收，
+  延后路径走 `quiet` 模式、不弹提示
+- **「全部移入回收站」只能串行逐本调 `DELETE /api/books/:id`，不许并发、也不许改用 `batch.js`**
+  （2026-12-03）：① 无主书**不在索引里**，`batch.js` 的 `action:'delete'` 只处理在架书
+  （`idx.get(id)` 取不到的进 skipped），给不了这个能力；② `updateTrash` 是 CAS，重试 3 次仍冲突
+  会跌进「再读一次 + 无条件写」的兜底，**两条并发都进兜底时后写者会覆盖前者的记录** ——
+  书既不在架也不在回收站。串行没有竞争者，单本一次往返，几十本可接受。
+  另：整批只确认一次；**单本失败不中断**（记失败数并继续），**关窗/换层必须立刻停手**
+  （世代 + `modalMask` 判据，关窗不算失败）；进度写在弹层里而不是 toast
+  （toast 的 z-index 60 低于遮罩 70，开着弹层时会被压暗）
+- **书架快照写入是防抖的（300ms）**：千本时 `JSON.stringify` + `setItem` 是同步 5–10ms 主线程卡顿，
+  而触发它的调用常常连着来。三条不变式：① `getShelfCache()` 要**读穿**到待写队列（否则「写完立刻读」
+  会拿到上一版）；② 页面隐藏/卸载前 `flushShelfCache()` 同步补写；③ **`clearAll()` 必须先撤销待写**，
+  否则定时器醒来把前任书架写回 localStorage —— 共享设备上是隐私问题
+
+**存储与清理（2026-12-03 全站审计）**
+- **批量软删先写 trash、再摘索引**：反过来一旦 trash 写失败，书同时从书架和回收站消失，
+  重试时 `shardNoOf` 返回 null 归 offShelf，永久不可见
+- **`cleaner` 胜出编码的整篇解码只做一次**：`detectEncoding` 里数 U+FFFD 与取 `text` 必须复用同一份
+  结果，50MB 书两遍 100MB 级分配是移动端 OOM 诱因
+- **`disposeCleaner` 必须是「取消态」**：`killWorker` 拒绝在途请求后，`processBookOff` 的 catch
+  不得回退主线程同步重跑 —— 那会在 `clearDetMemo()` 之后把整本正文重新写回检测缓存
+- **忙碌遮罩要记归属（`maskGen`）**：作废轮不得撤新一轮的遮罩，否则解析中界面「看起来已就绪」
 
 **UI/CSS（改元素位置或容器时必查）**
 - 安全区：`.read-top`/`.read-bar` 的 env(safe-area-inset-*) 必须加在 **height** 上
@@ -182,7 +304,7 @@ npm run check          # 门禁一次跑完五段，任一有问题即 CHECK_FAI
 #      b) 全大写常量被引用却未 import / 未声明（files.js 漏 CHAPTER_MAX、app.js 悬空 IC 事故）；
 #         判据 = 名字总长 ≥4 **或** 它在 public/ 里确实被 export 过（后半句才抓得到 2 字符的 IC）
 #      c) upload/ 里绕过 ctx.host() 裸调宿主能力（含 app.js 顶层函数）；宿主能力名单从
-#         app.js 的 `initUpload({...})` 实参**自动抽取**，不再手写镜像
+#         app.js 的 `uploadCaps()` 返回值**自动抽取**，不再手写镜像
 #   ③ 配置与常量一致性：CONST DUP（wrangler.toml [vars] 不得再写一遍 shared-const 的默认值 ——
 #      副本会让「本地改了、线上没改」静默漂移）+ ENV PARSE（禁止 Number(env.X || D)：非数字串
 #      会变 NaN 使上限静默消失，应为 Number(env.X) || D）
@@ -190,7 +312,7 @@ npm run check          # 门禁一次跑完五段，任一有问题即 CHECK_FAI
 #      必须完全相同（任一端漏实现一个原语，症状是测试静默失真、零覆盖）
 #   ⑤ SW SHELL 双向比对（SHELL_OK）：public/ 全部静态资源必须在 SHELL 预缓存清单里
 #      （SW MISSING），SHELL 条目必须真实存在（SW UNKNOWN）——手写清单漂移在此被拦
-npm test               # 598 项单测（含 index-shards 分片专项、cleaner 清洗（含水印可读性判据）、editor-ui 章节编辑器 DOM 桩回归）
+npm test               # 676 项单测（含 index-shards 分片专项、cleaner 清洗（含水印可读性判据）、editor-ui 章节编辑器 DOM 桩回归）
 # UI 回归（每套独立数据目录、串行跑）：一条命令 `.ui-tests/run-full-regression.sh`
 #   （启服 + 冒烟 + 21 套 UI 同一进程树；⚠️ 沙箱守卫会拦「一次删 >50 文件」，`data-*` 上千文件必撞
 #    → 需 CODEBUDDY_SAFE_DELETE_ENABLED=0。该变量写在脚本**内部 export 无效**（守卫在工具层看
@@ -201,7 +323,7 @@ npm test               # 598 项单测（含 index-shards 分片专项、cleaner
 # verify-fix11-ui(13) / feat-ui(18)* / ui-desktop(20)*
 # verify-fix138(35) / verify-fix139(16) / verify-fix140(20) / ui-150c(21) / ui-150d(7) / ui-150e(17)
 # * 这两套要求空书架，各自单独用一个干净数据目录
-npm run smoke          # 需 TEST_PASSWORD（.dev.vars 里的口令），55 项
+npm run smoke          # 需 SMOKE_PASSWORD（.dev.vars 里的口令），55 项
 # CI 部署链：单测+门禁 → 建桶 → 部署 → 同步密钥 → 生产冒烟(55) → verify-deploy.mjs 哈希核验
 ```
 

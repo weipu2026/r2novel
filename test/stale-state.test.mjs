@@ -122,13 +122,25 @@ test('移入回收站：dropLocalBook 早于 api.deleteBook，失败用 restoreL
 /* ── 8. 星标/置顶：写成功后不再整份拉书架 ──
  *  /api/books 是整份书目 JSON（书多时几百 KB），为了一个布尔值重拉一次是纯浪费；
  *  但只在「纯本地可判定」的字段上允许跳过，标签/书名这类会影响标签云与预设 chips 的仍要校正。 */
-test('safePatch：纯本地字段（star/pinned）跳过整份刷新，其余字段仍走 loadShelf', () => {
+test('safePatch：改标签/书名不再重拉整份书架（PATCH 回吐摘要后就地合并）', () => {
   const body = bodyOf(codeOnly(read('public/js/app.js')), 'safePatch');
-  assert.match(body, /const LOCAL_ONLY_PATCH = new Set\(\['star', 'pinned'\]\)|LOCAL_ONLY_PATCH\.has\(k\)/,
-    '缺少「纯本地字段」白名单');
-  assert.match(body, /if \(!localOnly\) await loadShelf\(\);/, '非本地字段必须继续走 loadShelf 校正');
+  assert.match(body, /LOCAL_ONLY_PATCH\.has\(k\)/, '缺少「纯本地字段」白名单');
+  // 2026-12-03：PATCH 返回改完的索引摘要，服务端算好的结果不该让客户端再拉一次整份书架
+  // （千本时 321KB / 20.8ms，而且重拉会先用旧快照把界面画回去一遍）。
+  assert.match(body, /applyServerBook\(id, \{ \.\.\.optimistic, \.\.\.entry \}\)/,
+    '没有消费 PATCH 返回的 book 摘要就地合并 → 又退回全量重拉');
+  assert.match(body, /const entry = r && r\.book;/, '没读响应里的 book 字段');
+  assert.match(body, /await loadShelf\(\)/, '老服务端（无 book 字段）的兜底路径必须保留');
   assert.match(body, /localOnly \? \{ \.\.\.patch, updatedAt: Date\.now\(\) \} : patch/,
     '跳过刷新时必须在本地补 updatedAt，否则「最近更新」排序会停在旧位置');
+});
+
+test('applyServerBook：落地摘要后必须再过 withLocalProg（否则书架进度倒退）', () => {
+  const app = codeOnly(read('public/js/app.js'));
+  const body = bodyOf(app, 'applyServerBook');
+  assert.match(body, /mergeLocalBook\(books, id, entry\)/, '没合并服务端摘要');
+  assert.match(body, /books\[i\] = withLocalProg\(books\[i\]\)/,
+    'index 的 prog 只在换章时写，直接覆盖会让章内滚动进度倒退');
 });
 
 /* ── 9. 返回书架：先把阅读器刚落盘的本地进度合并进来，再刷新 ── */

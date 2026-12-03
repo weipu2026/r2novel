@@ -75,6 +75,16 @@ const fsStore = {
       return null;
     }
   },
+  /** 只取版本号不读正文（书架指纹用）：与 getTextWithEtag 同用内容 sha1（同语义），不 decode 全文。 */
+  async headEtag(key) {
+    let buf;
+    try {
+      buf = fs.readFileSync(keyPath(key));
+    } catch {
+      return null;
+    }
+    return createHash('sha1').update(buf).digest('hex');
+  },
   async putText(key, str) {
     const p = keyPath(key);
     fs.mkdirSync(path.dirname(p), { recursive: true });

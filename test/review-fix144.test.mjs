@@ -134,7 +134,10 @@ test('P3 后端：进度迁移在 CAS 后 / 删章正文在 CAS 后 / tagsMerge 
   assert.match(tBody, /hit\.length - targets\.length \+ failed/, '失败书必须加回 remaining');
   // P3-f：opds 排序两侧口径一致
   const o = src.indexOf('async function opdsCatalog(');
-  const oBody = src.slice(o, o + 1600);
+  // 2026-12-03：函数里加了边缘缓存那一段，固定 1600 字符窗已经装不到排序比较器了。
+  // 改成切到文件尾的 export（opdsCatalog 是该文件最后一个函数），加注释也不会再击穿。
+  const oEnd = src.indexOf('\nexport {', o);
+  const oBody = src.slice(o, oEnd > o ? oEnd : o + 6000);
   assert.match(oBody, /\(b\.updatedAt \|\| b\.createdAt \|\| 0\) - \(a\.updatedAt \|\| a\.createdAt \|\| 0\)/,
     'opds 排序比较器两侧口径必须一致');
 });
@@ -150,8 +153,11 @@ test('P3 前端：finishLogout 收敛阅读器 / exitBatchMode 不闪现 / place
   assert.match(fBody, /closeReaderIfLoaded\(\)[\s\S]*closeModal\(\)[\s\S]*showView\('login'\)/, 'finishLogout 必须先收敛阅读器与弹层，再切到登录页');
   // #149 之后 closeReader 变成"模块加载过才关"（懒加载），所以哨兵要分两层：
   // 既要求 finishLogout 调它，也要求它真的会调到 reader.closeReader —— 否则空函数也能骗过上一行。
-  assert.match(app, /function closeReaderIfLoaded\(\) \{\s*\n\s*if \(readerMod\) readerMod\.closeReader\(\);/,
+  assert.match(app, /function closeReaderIfLoaded\(\) \{[\s\S]{0,240}?readerMod\.closeReader\(\);/,
     'closeReaderIfLoaded 必须真的调 reader.closeReader');
+  // 2026-12-03 审计：阅读偏好是模块级内存态，登出必须一并复位（local.clearAll 删不到它）
+  assert.match(app, /readerMod\.resetPref\) readerMod\.resetPref\(\)/,
+    '登出必须复位 reader 的字号/主题（否则下一用户看到并写回上一会话的偏好）');
   const e = app.indexOf('function exitBatchMode(');
   const eBody = app.slice(e, e + 400);
   assert.match(eBody, /if \(rerender\) renderShelf\(\);/, 'exitBatchMode 必须可跳过重渲染');
@@ -194,7 +200,18 @@ test('P3 基建：dom-stub 三处 fail-fast/联动；smoke 轮询带间隔；dev
   assert.ok(!/SESSION_DAYS: '30'/.test(dev), 'SESSION_DAYS 不得手写镜像（会与 router 兜底漂移）');
   const check = read('scripts/check.mjs');
   assert.match(check, /导入了不存在的名字/, 'node 侧命名导入必须校验存在性');
-  assert.ok((check.match(/process\.exit\(1\)/g) || []).length >= 4, 'HOST_CAPS/appTopFns 静默 return [] 必须 fail loud');
+  // 定向断言（2026-12-03 审计）：旧哨兵数全文 `process.exit(1)` 出现 ≥4 次 —— 删掉某个
+  // fail-loud、在无关位置新增一个，计数不变、断言照样绿。改为逐个锚点检查「报错文案后紧跟退出」。
+  for (const msg of [
+    'HOST CAPS 门禁失效：找不到',
+    'HOST CAPS 门禁失效：public/js/app.js 里找不到 uploadCaps()',
+    'HOST CAPS 门禁失效：uploadCaps() 函数体花括号配对失败',
+    'appTopFns 门禁失效：找不到',
+  ]) {
+    const i = check.indexOf(msg);
+    assert.ok(i >= 0, `check.mjs 缺少「${msg}」这条 fail-loud 文案`);
+    assert.match(check.slice(i, i + 260), /process\.exit\(1\)/, `「${msg}」分支必须 fail loud（静默 return [] 会让门禁空转）`);
+  }
 });
 
 test('#144 复验：diag 单窗页数分配不超预算、续扫窗不吃侧前缀预算、text 恒保底 1 页', async () => {

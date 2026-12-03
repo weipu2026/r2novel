@@ -23,6 +23,8 @@
 <link rel="modulepreload" href="/js/offline.js">
 <link rel="modulepreload" href="/js/ui.js">
 <link rel="modulepreload" href="/js/exporter.js">
+<link rel="modulepreload" href="/js/batch-queue.js">
+<link rel="modulepreload" href="/js/shared-text.js">
 <link rel="stylesheet" href="/css/style.css">
 </head>
 <body>
@@ -78,7 +80,7 @@
       </select>
     </div>
     <!-- 阅读状态筛选：书多了靠它一眼分出「还剩哪些没看」。
-         左侧「全部」是总重置入口，会同时清掉标签 / 完结 / 阅读状态三个维度 -->
+         左侧「全部」是总重置入口，会同时清掉关键词 / 标签 / 作者 / 完结 / 阅读状态 / 星标六个维度 -->
     <div id="readFilter" class="readfilter"></div>
     <!-- 作者筛选行（2026-12-03）：作者是比标签更上层的分类，单独一行。
          只有 1 个作者时整行不渲染（筛了等于没筛），见 renderAuthorCloud -->

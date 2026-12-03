@@ -27,16 +27,17 @@ binding = "NOVELS"
 bucket_name = "r2novel-7d1a"
 
 [vars]
-SESSION_DAYS = "30"
-# ⚠️ 故意不在这里写 MAX_UPLOAD / MAX_CHAPTER：这两个默认值只在 public/js/shared-const.js
-#    定义一处，router.js 用 `Number(env.X) || <shared-const 默认>` 自动回落。在这里加副本
-#    就是制造「本地改了、线上没改」的静默漂移源（改 shared-const → 测试/前端全变、生产仍读旧值
-#    → 线上莫名 413）。check.mjs 的一致性门禁会直接拦下这类副本。
-# 暴力破解防护：连错 BRUTE_LIMIT 次即锁定（按 IP 持久计数，跨重启有效）；
-# 锁定时长从 BRUTE_LOCK_MS 起指数翻倍，封顶 BRUTE_LOCK_MAX_MS；成功登录即清零
-BRUTE_LIMIT = "5"
-BRUTE_LOCK_MS = "600000"
-BRUTE_LOCK_MAX_MS = "3600000"
+# ⚠️ 默认值一律不在这里写（2026-12-03 审计）：
+#    · MAX_UPLOAD / MAX_CHAPTER / TRASH_DAYS → 单点在 public/js/shared-const.js；
+#    · SESSION_DAYS / BRUTE_LIMIT / BRUTE_LOCK_MS / BRUTE_LOCK_MAX_MS → 单点在 src 代码的
+#      `Number(env.X) || <默认>` 兜底（auth.js / brute.js）。
+#    在这里加副本就是制造「改了一处、另一处没改」的静默漂移：本地/测试走新值、生产读旧值，
+#    而 check.mjs 的一致性门禁会直接拦下这类副本（两类键都在它的检查范围内）。
+#    ★ 要改线上会话时长/防爆破阈值：**改 src/api/auth.js / src/core/brute.js 里的兜底值并发版**。
+#      别去 Dashboard 改 —— `wrangler deploy` 会按配置文件同步 [vars]，未在此声明的 dashboard
+#      变量在每次部署时被删除（原文建议的「Dashboard 覆盖」在 CI 每次 push 都部署的前提下
+#      会静默失效，2026-12-03 上线前审计纠正）。真要保留就设 keep_vars = true，但那就等于
+#      放弃「配置单点」，与本节目的相反。
 
 # 敏感值用 wrangler secret put，本地开发放 .dev.vars（复制 .dev.vars.example）：
 #   ADMIN_PASSWORD   登录口令

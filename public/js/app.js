@@ -1,5 +1,5 @@
 /* app.js — 登录 / 书架（分类·批量·标签·诊断）/ 回收站 / 阅读入口；上传域见 upload/ */
-import { api, local, fmtWords, patchLocalBook, dropLocalBook, restoreLocalBook, ApiError, mergeProg, countAuthors } from './store.js';
+import { api, local, fmtWords, patchLocalBook, mergeLocalBook, dropLocalBook, restoreLocalBook, ApiError, mergeProg, countAuthors, countTags, pruneSelection } from './store.js';
 import { BATCH_BOOKS_MAX, TRASH_DAYS, READ_DONE_RATIO, TAG_MAX } from './shared-const.js';
 import { offline } from './offline.js';
 import { bindBusy, bindToast, busy, busyDone, toast } from './ui.js';
@@ -53,9 +53,14 @@ function ensureReader() {
   return readerP;
 }
 
-/** 同步关阅读器：模块没加载过就说明从没打开过书，没有状态要清 */
+/** 同步关阅读器：模块没加载过就说明从没打开过书，没有状态要清。
+ *  ⚠️ 这里**只关不清偏好**（2026-12-03 上线前审计）：本函数同时被 onNavBack（阅读器
+ *  「返回书架」按钮）调用，把 resetPref 放进来等于「每读一章返回一次，字号/主题/行距就被
+ *  重置回默认」。而 resetPref 不写 localStorage，刷新页面旧设置又回来 —— 表现为「设置时灵
+ *  时不灵」。偏好复位只属于登出，见 finishLogout 里的显式调用。 */
 function closeReaderIfLoaded() {
-  if (readerMod) readerMod.closeReader();
+  if (!readerMod) return;
+  readerMod.closeReader();
 }
 
 /** 上传域的宿主能力表。写成函数而不是常量：避免这些名字里若有 const 箭头函数，
@@ -73,6 +78,7 @@ function uploadCaps() {
     syncPresetChips,
     refreshPresetTags,
     parseTagInput,
+    setModalCloseHook, // 章节编辑器关闭前收尾（Esc/遮罩关闭路径，2026-12-03 审计）
   };
 }
 
@@ -330,7 +336,7 @@ export function init() {
       { passive: true }
     );
   }
-  els.modalBox.addEventListener('click', onDiagBoxClick); // 残留诊断面板动作委托（常驻单例，只绑一次）
+  // 残留诊断面板的动作委托由 panels/diag.js 的 init() 自行绑定（2026-12-03 拆分，本行原为常驻绑定）
   els.bbExit.addEventListener('click', exitBatchMode);
   // 过滤+排序只算一次（百本量级下重复算一遍纯浪费）；全选/反选走同一个出口
   els.bbAll.addEventListener('click', () => pickBatch(sortedBooks(filteredBooks()), false));
@@ -379,6 +385,17 @@ function onNavBack(id) {
  *  镜像，章内滚动不写 → 刚读完的书在服务端还停在旧章旧比例，直接覆盖会让书架状态倒退。 */
 function withLocalProg(b) {
   return mergeProg(b, local.getProg(b.id));
+}
+
+/** 落地服务端回吐的索引摘要（2026-12-03）。
+ *  合并后**必须再过一次 withLocalProg**：index 里的 prog 是「换章/读完」时才写的镜像，
+ *  章内滚动不实时回写，直接用它覆盖本地进度会让刚读到一半的书在书架上退回去
+ *  （与 loadShelf 的 withLocalProg 同一条不变式，漏了就是「返回书架后进度倒退」）。 */
+function applyServerBook(id, entry) {
+  if (!mergeLocalBook(books, id, entry)) return false;
+  const i = books.findIndex((x) => x && x.id === id);
+  books[i] = withLocalProg(books[i]);
+  return true;
 }
 
 /** 把本地进度镜像合并进内存书架（只前进、不回退），并立即重绘。
@@ -543,6 +560,14 @@ async function finishLogout() {
   // 共享设备上任何人打开页面秒显前任书架（L18 登出清痕迹的缺口，offline.js 把同类残留
   // 定为隐私缺口）。与 loadShelf 自己的 seq 判据同一机制：这里主动推进世代丢弃旧响应。
   shelfSeq++;
+  // 上传域整体收尾（2026-12-03 审计）：清会话 + 终止 Worker + 释放检测缓存。
+  // ⚠️ 必须排在下面 `await offline.clearAll()` **之前**（2026-12-03 上线前审计）：那个 await
+  // 是三次 IndexedDB 事务，窗口内会话还活着 —— 在途的 runPreview 迟到结果仍会通过
+  // `upSession.current() === sess` 判据写回 sess.preview，并把上一会话的章节渲染进上传页。
+  // 取消闩锁一拉，判据立刻失配，批量循环也当场停手。
+  // 只在「上传域确实加载过」时才清：没加载过就没有 Worker/缓存，也免得为一次登出白拉 cleaner.js
+  //（它长期持有上一本书的 bytes 与解码全文，50MB 原件 ≈ 50MB + 100MB 级字符串）。
+  if (upMod && upMod.disposeUpload) upMod.disposeUpload();
   await offline.clearAll().catch(() => {});
   local.clearAll();
   batchMode = false;
@@ -550,6 +575,7 @@ async function finishLogout() {
   els.batchBar.classList.add('hidden');
   books = [];
   tagCache = null;
+  colorCache.clear(); // 键是完整书名：共享设备上登出后仍驻留内存（2026-12-03 审计）
   // 筛选/搜索态一并重置：只清持久层的话，重登后书架仍按上一会话的筛选渲染 ——
   // 星标筛选残留会让新书架显示「没有匹配的书」，用户误以为书丢了（2026-10-01 审计实锤）
   ui = { sort: 'recent', q: '', tag: '', author: '', finished: '', readState: '', star: false, page: 1, tagsMore: false };
@@ -582,10 +608,10 @@ async function finishLogout() {
   // 收起抽屉/面板/书名。会话过期时若正在阅读页，漏掉这步会让阅读器状态跨会话残留
   //（重登后抽屉/悬浮层里还是上一会话的书与章节）。
   closeReaderIfLoaded();
-  // P2-8：清洗 Worker 与 cleaner 的检测缓存长期持有上一本书的 bytes 与解码全文
-  // （50 MB 原件 ≈ 50 MB + 100 MB 级字符串）。只在「上传域确实加载过」时才去清 ——
-  // 没加载过就没有实例，也免得为了一次登出白拉 36 KB 的 cleaner.js。
-  if (upMod) import('./cleaner-client.js').then((m) => m.disposeCleaner()).catch(() => {});
+  // 阅读偏好是**模块级内存态**（模块加载时从 localStorage 求值一次），`local.clearAll()` 只删
+  // 持久层删不到它 —— 下一任用户打开书直接看到上一会话的字号/主题，且一动控件 savePref()
+  // 又把旧偏好写回 localStorage，清理被完整绕过。只在登出复位，别挪回 closeReaderIfLoaded。
+  if (readerMod && readerMod.resetPref) readerMod.resetPref();
   closeModal();
   busyDone();
   showView('login');
@@ -594,9 +620,17 @@ async function finishLogout() {
 /** 会话过期（401）的统一出口：清本地痕迹 + 回登录页并写明原因。
  *  散落的 401 若不收敛，用户看到的会是「N 本失败（可能是半成品书）」这类与鉴权无关的文案，
  *  点多少次都不可能成功——会话已死，重试永远不会通过。 */
+let expiring = false; // 401 收敛幂等（2026-12-03 审计）
 function expireSession() {
+  // reader 的 sessionExpired() 自己幂等，但它转调 onExpire→本函数，而 renderChapter 的 401
+  // 异常会继续冒泡到 openRead 的 catch 再经 handleAuth 调一次 —— 两次并发 finishLogout
+  // （两次 shelfSeq++、两次 offline.clearAll/IndexedDB 事务）。幂等放在这个最内层出口。
+  if (expiring) return;
+  expiring = true;
   els.loginErr.textContent = '会话已过期，请重新登录';
-  finishLogout().catch(() => {});
+  finishLogout().catch(() => {}).finally(() => {
+    expiring = false; // 回到登录页后复位，下次会话过期仍能收敛
+  });
 }
 
 /** 401 判定 + 收敛；返回 true 表示已处理（调用方据此不再把失败报成业务问题） */
@@ -620,6 +654,16 @@ function colorOf(title) {
   const c = PALETTE[h % PALETTE.length];
   colorCache.set(title, c);
   return c;
+}
+
+/** 校正可能失效的筛选项（loadShelf 与「PATCH 后就地合并」两条路径共用）。
+ *  书被删光 / 标签被改名 / 作者在「编辑信息」里被改名后，残留的 ui.tag / ui.author 会让书架
+ *  永远筛出 0 本，而用户找不到是谁在筛（筛选行里那个 chip 已经不在列表里了）。
+ *  2026-12-03：原本内联在 loadShelf 里，PATCH 改成回吐摘要后就地更新、不再重拉整份书架，
+ *  这条校正必须跟着搬出来共用，否则「改完标签 → 标签云里点旧标签 → 永远 0 本」。 */
+function reconcileFilters() {
+  if (ui.tag && !books.some((b) => (b.tags || []).includes(ui.tag))) ui.tag = '';
+  if (ui.author && !books.some((b) => (b.author || '').trim() === ui.author)) ui.author = '';
 }
 
 let shelfSeq = 0; // 并发去重：只应用最后一次 loadShelf 的结果，过期响应直接丢弃
@@ -650,11 +694,7 @@ async function loadShelf(data) {
   books = (data.books || []).map(withLocalProg);
   tagCache = null; // books 已更新 → 标签计数缓存失效，下次 renderShelf 重算
   local.setShelfCache(books);
-  // 校正可能失效的筛选项
-  if (ui.tag && !books.some((b) => (b.tags || []).includes(ui.tag))) ui.tag = '';
-  // 作者同理：书被删光 / 作者在「编辑信息」里被改名后，残留的 ui.author 会让书架永远筛出 0 本，
-  // 用户看到「筛选出 0 本」却找不到是谁在筛（筛选行里那个 chip 已经不在列表里了）。
-  if (ui.author && !books.some((b) => (b.author || '').trim() === ui.author)) ui.author = '';
+  reconcileFilters();
   // L5：页码不做无条件重置——翻到第 3 页点个星标也会触发 loadShelf，重置会把用户拽回第 1 页。
   // 只做越界收敛（renderGrid 按当前列表长度夹住）；筛选**条件**变化时才回第 1 页（各入口已设）。
   renderShelf();
@@ -731,14 +771,10 @@ function sortedBooks(list) {
 let pruneToastAt = 0; // P3-17：剪选提示的节流时间戳
 function pruneSelected() {
   if (!batchMode || !selected.size) return;
+  // 剪选逻辑下沉到 store.pruneSelection（2026-12-03 审计）：这里是「会不会误删看不见的书」
+  // 的唯一防线，内联实现无法被单测执行；纯函数化后由 test/audit-2026-12-03 真正跑起来。
   const live = new Set(filteredBooks().map((b) => b.id));
-  let n = 0;
-  for (const id of Array.from(selected)) {
-    if (!live.has(id)) {
-      selected.delete(id);
-      n++;
-    }
-  }
+  const n = pruneSelection(selected, live);
   if (!n) return;
   syncBatchBar();
   // 节流（P3-17）：搜索框 150ms 防抖就 prune 一次，逐次弹 2.2s toast 会让 #toast（role="status"）
@@ -844,7 +880,7 @@ function readCounts() {
 }
 
 /** 阅读状态筛选行：全部 / 未读 N / 在读 N / 已读完 N。
- * 「全部」是本页的总重置入口——它同时清掉 tag / finished / readState / star 四个维度
+ * 「全部」是本页的总重置入口——它同时清掉 q / tag / author / finished / readState / star 六个维度
  * （标签云行里原来的「全部」已挪走，避免两处同名按钮语义打架）；
  * 其余三个是单选，再点同一个即取消筛选。计数让「书多了还剩哪些没看」一眼可见。 */
 function renderReadFilter() {
@@ -1054,6 +1090,17 @@ async function refreshPresetTags(force = false) {
   if (!force && presetTagsInflight) return presetTagsInflight;
   if (!force && Date.now() - presetTagsAt < 3000) return;
   presetTagsAt = Date.now();
+  // 内存里已有书架 → **本地派生**（2026-12-03）：/api/tags 要全量解析索引（千本 ≈ 11ms CPU，
+  // 与刚拉过的书架 GET 完全重复），而这些标签就在 books 每条的 tags 里。
+  // ⚠️ 调用方必须在 loadShelf() **之后**调这里，否则派生的是上一版书架（chips 落后一次操作）。
+  // 内存里没有书架（首访 / 登出后 / 快照为空）才回落到服务端。
+  if (books.length) {
+    presetTags = countTags(books, PRESET_SRC).map((t) => t.tag);
+    local.setPresetTags(presetTags);
+    renderPresetChips();
+    presetTagsInflight = null;
+    return;
+  }
   const gen = presetSeq;
   const task = (async () => {
     try {
@@ -1320,11 +1367,19 @@ function openSheet(b, anchor) {
           // 现在先摘卡再发请求，失败原位放回（位置不变，不是补到末尾）。
           const dropped = dropLocalBook(books, b.id);
           if (dropped) {
+            // 标签云计数缓存立即失效（2026-12-03 审计）：其余写路径都会经 loadShelf 清它，
+            // 唯独单本删除不清 —— 某标签只剩这一本时，删完标签云仍显示「科幻 1」并高亮。
+            tagCache = null;
             local.setShelfCache(books);
             renderShelf();
           }
           try {
             await api.deleteBook(b.id);
+            // 筛选条件若因这本书删掉而失效，与 loadShelf 同款校正：admin 残留的 ui.tag/ui.author
+            // 会让书架显示「没有匹配的书」，而筛选行里那个 chip 已经不在列表上了。
+            // 走共用函数而不是就地复制一份 —— 将来加筛选维度（关键词/阅读状态/星标）才不用改两处。
+            reconcileFilters();
+            renderShelf();
             toast('已移入回收站', 1600);
           } catch (e) {
             if (restoreLocalBook(books, dropped)) {
@@ -1409,15 +1464,45 @@ async function safePatch(id, patch) {
   // 直接 return、不再重绘），星标就一直是没点上的样子 —— 用户只能刷新页面才看到。
   // updatedAt 服务端会在这条 PATCH 里刷新；本地一并改掉，按「最近更新」排序时才不会
   // 因为跳过了刷新而停在旧位置。
-  const backup = patchLocalBook(books, id, localOnly ? { ...patch, updatedAt: Date.now() } : patch);
+  const gen = shelfSeq; // 捕获进入时的世代：并发 loadShelf 会 ++shelfSeq（见下方成功分支）
+  const optimistic = localOnly ? { ...patch, updatedAt: Date.now() } : patch;
+  const backup = patchLocalBook(books, id, optimistic);
   if (backup) {
     local.setShelfCache(books); // 快照必须同步：否则 loadShelf 的快照渲染又把旧值画回来
     renderShelf();
   }
   try {
-    await api.patchBook(id, patch);
-    if (!localOnly) await loadShelf();
-    else if (backup) local.setShelfCache(books); // 本地已改 updatedAt，快照跟上
+    const r = await api.patchBook(id, patch);
+    // 服务端回吐**改完之后的索引摘要**（2026-12-03）：就地落地，不再重拉整份书架。
+    // 旧实现没拿到摘要 → 改标签/书名只能 `await loadShelf()`（千本时 321KB / 20.8ms），
+    // 而且那次重拉还会先用旧快照把界面画回去一遍。
+    // 摘要即服务端最终形态（书名被 trim、标签被截断），所以它优先于本地乐观值；
+    // 本地独有的 note 不在索引里，靠 spread 顺序保留乐观值。
+    const entry = r && r.book;
+    if (entry) {
+      // 无论世代是否变化，合并真值都是对的：即便并发 loadShelf 抢先返回、把 books 换成旧快照，
+      // 这一步也会把本次改动叠回去（等于原 `gen !== shelfSeq` 分支要做的事）。
+      if (applyServerBook(id, { ...optimistic, ...entry })) {
+        tagCache = null; // 书名/标签/作者可能变了 → 标签云与作者云下次重算
+        reconcileFilters();
+        renderShelf();
+      }
+      // ★ 作废「在本次 PATCH 之前发起」的 loadShelf（2026-12-03 上线前审计）：
+      // 本路径不再重拉整份书架，于是在途的那次读只要在合并**之后**返回，它就是「最后发起的
+      // 一次」，`seq === shelfSeq` 放行 → books 被整体换回写之前的样子（书名/标签/作者全回滚，
+      // 直到下次刷新）。推进世代 = 明确宣布「比它更早发起的读都已过期」；之后发起的读仍照常赢。
+      shelfSeq++;
+      if (backup) local.setShelfCache(books);
+    } else if (localOnly) {
+      // 老服务端（不带 book 字段）兜底：沿用原来的乐观值 + 世代判据
+      if (gen !== shelfSeq) {
+        patchLocalBook(books, id, { ...optimistic, updatedAt: Date.now() });
+        renderShelf();
+      }
+      local.setShelfCache(books);
+    } else {
+      await loadShelf();
+    }
     if (patch.pinned !== undefined) toast(patch.pinned ? '已置顶' : '已取消置顶', 1400);
     if (patch.star !== undefined) toast(patch.star ? '已加星标' : '已取消星标', 1400);
   } catch (e) {
@@ -1447,14 +1532,29 @@ async function markReadDone(b, done) {
   // 直到那次刷新成功为止。本地先改 + 不同步整份书架，两点一起省掉。
   // 注意 null 的落地形式：本地置 undefined（等价于「没这个字段」= 回落自动判定），
   // 这样卡片菜单里的「恢复自动判定」不会因为本地留着 null 而一直显示。
-  const backup = patchLocalBook(books, b.id, { readDone: done === null ? undefined : done, updatedAt: Date.now() });
+  const gen = shelfSeq; // 与 safePatch 同一套并发防护（2026-12-03 审计）
+  const optimistic = { readDone: done === null ? undefined : done, updatedAt: Date.now() };
+  const backup = patchLocalBook(books, b.id, optimistic);
   if (backup) {
     local.setShelfCache(books);
     renderShelf();
   }
   try {
-    await api.patchBook(b.id, { readDone: done });
-    if (backup) local.setShelfCache(books);
+    const r = await api.patchBook(b.id, { readDone: done });
+    // 与 safePatch 同一配方：用服务端回吐的摘要就地落地（readDone:null = 已清除，mergeLocalBook
+    // 会删键）。合并即包含「并发 loadShelf 把 books 换成旧值」时的重新叠加，故不再单列世代分支。
+    const entry = r && r.book;
+    if (entry) {
+      if (applyServerBook(b.id, { ...optimistic, ...entry })) renderShelf();
+      shelfSeq++; // 同 safePatch：作废在本次写之前发起的 loadShelf
+      if (backup) local.setShelfCache(books);
+    } else if (backup) {
+      if (gen !== shelfSeq) {
+        patchLocalBook(books, b.id, { ...optimistic, updatedAt: Date.now() });
+        renderShelf();
+      }
+      local.setShelfCache(books);
+    }
     toast(done === null ? '已恢复自动判定' : done ? '已标记为读完' : '已取消「已读完」标记', 1600);
   } catch (e) {
     if (backup) {
@@ -1584,8 +1684,16 @@ function openModal(html) {
     els.modalBox.focus();
   }
 }
+/** 章节编辑器的「关闭前收尾」钩子（2026-12-03 审计）：编辑器的收尾（刷书架摘要 / 离线同步提示）
+ *  只绑在「完成」按钮上，用户按 Esc / 点遮罩走 modalDismiss → closeModal 就整段跳过了 ——
+ *  服务端已改、书架卡片还显示旧章数/字数。upload 域经 host().setModalCloseHook() 注册，关闭时回调。 */
+let modalCloseHook = null;
+function setModalCloseHook(fn) {
+  modalCloseHook = fn;
+}
 function closeModal() {
   modalSeq++; // 关掉也让在途的异步弹层内容作废（否则迟到响应会把弹层"复活"）
+  modalCloseHook = null; // 任何关闭都摘掉旧钩子，防止它在下一次弹层关闭时误触发
   els.modalBox.classList.remove('ce', 'diag');
   els.modalBox.innerHTML = ''; // 清掉内容，避免下次 openModal 前残留误读/误显
   els.modalMask.classList.add('hidden');
@@ -1600,7 +1708,7 @@ function closeModal() {
     }
   }
 }
-/* 世代令牌对 upload/ 域开放的两个入口（upload/ 不 import app.js，经 initUpload 注入后
+/* 世代令牌对 upload/ 域开放的两个入口（upload/ 不 import app.js，经 uploadCaps() 注入后
  * 写 host().modalGen()）。章节编辑器（upload/editor.js）每个动作都是「先 await 服务端、
  * 再照返回值写 DOM」，中间用户完全可能按 Esc / 点遮罩关掉弹层（modalDismiss → closeModal）：
  * 旧实现此时 $() 返回 null，在 null 上写 textContent 抛 TypeError 被 catch 吞成
@@ -1618,6 +1726,16 @@ function modalDismiss() {
   if (cancel) {
     cancel.click();
     return;
+  }
+  // 先取钩子再关（closeModal 会清它）：章节编辑器据此在 Esc/遮罩关闭时也刷新书架摘要。
+  const hook = modalCloseHook;
+  modalCloseHook = null;
+  if (hook) {
+    try {
+      hook();
+    } catch {
+      /* 收尾失败不影响关闭本身 */
+    }
   }
   closeModal();
 }
@@ -1750,11 +1868,11 @@ async function batchRun(action, payload, confirmText) {
     expireSession();
     return;
   }
-  refreshPresetTags(true); // 标签可能变了：强制刷新 chips（不阻塞后面的书架刷新）
   // 书架刷新也可能 401（会话刚刚失效）：handleAuth 会收敛到登录页 → 其后不能再弹业务 toast，
   // 否则用户在登录页上看到一条与鉴权无关的「完成 N 本」提示。其余错误沿用「不打断结果提示」。
   const dead = await loadShelf().then(() => false).catch((e) => handleAuth(e));
   if (dead) return;
+  refreshPresetTags(true); // 标签可能变了：chips 从刚刷新完的书架本地派生（顺序不能反）
   toast(fail ? `完成 ${ok} 本，${fail} 本未生效（可能不在书架或仍是半成品）` : `已更新 ${ok} 本`, 2600);
 }
 
@@ -1804,14 +1922,19 @@ function batchEditTags() {
 }
 
 /* ---------- 标签管理（全量清单 + 改名/合并/删除，治理碎片标签） ---------- */
-async function openTagMgr() {
+async function openTagMgr(forceServer = false) {
   openModal('<h3>标签管理</h3><p class="modal-sub">加载中…</p>');
   // L12：记下本次弹层世代。⚠️ 必须在 openModal **之后**取——openModal 自己会推进 modalSeq，
   // 取在前面（++modalSeq）会让校验恒真失配，清单永远渲染不出来。
   const seq = modalSeq;
   let data;
   try {
-    data = await api.tags();
+    // 书架在内存里就直接派生（2026-12-03）：这份清单与 /api/tags 同源（索引条目的 tags），
+    // 没必要为一次点击再让服务端全量解析一遍索引。内存里没有书架时才回落服务端。
+    // forceServer：刚做完合并/改名但书架刷新失败时，内存里的 books 仍是合并前的 ——
+    // 照常本地派生会把旧标签名摆回面板，用户下一步就是对着已不存在的源标签重放一次合并。
+    const localTags = books.length && !forceServer ? countTags(books) : null;
+    data = localTags ? { tags: localTags, total: localTags.length } : await api.tags();
   } catch (e) {
     if (handleAuth(e)) return; // 会话过期：收敛到登录页（store.js 抛的 message 是英文 'unauthorized'，
                                 // 直接展示等于让用户对着一个永不消失的英文错误反复重试）
@@ -1847,7 +1970,9 @@ function renderTagMgr(data) {
       <button class="primary" id="tmClose" type="button">完成</button>
     </div>`);
   $('#tmClose', els.modalBox).addEventListener('click', closeModal);
-  $('#tmReload', els.modalBox).addEventListener('click', openTagMgr);
+  // 「刷新」按钮语义就是回源（可能另一台设备刚改过）；写成箭头函数传 true ——
+  // 直接把 openTagMgr 当监听器会把 click 事件对象塞进 forceServer（碰巧为真，但纯属巧合）
+  $('#tmReload', els.modalBox).addEventListener('click', () => openTagMgr(true));
   for (const row of $$('.tm-row', els.modalBox)) {
     const tag = row.dataset.tag;
     const input = $('.tm-input', row);
@@ -1910,232 +2035,48 @@ async function tagMergeRun(from, to) {
     return;
   }
   busyDone();
-  refreshPresetTags(true); // 治理后 chips 必须立即跟进（绕过 3 秒去重）
-  await loadShelf().catch(() => {}); // 刷新失败不吞结果提示
+  // 刷新失败（弱网 / 会话已过期）时 books 还是合并前的：本地派生会把旧标签名摆回面板，
+  // 用户下一步就可能对着已不存在的源标签重放一次合并（2026-12-03 上线前审计）。
+  let fresh = true;
+  await loadShelf().catch(() => { fresh = false; });
+  refreshPresetTags(true); // 治理后 chips 必须立即跟进（本地派生 → 必须在 loadShelf 之后）
   toast(left ? `已更新 ${updated} 本，仍有 ${left} 本未处理——请重试一次` : to ? `已更新 ${updated} 本` : `已从 ${updated} 本书上移除`, 2600);
   // 确认弹层（confirmModal 共用 modalBox）已把标签管理弹层顶掉并关闭：
   // 无条件重新拉取渲染，既"操作后刷新结果"，也保证改名/合并后的后续操作基于最新行名
-  await openTagMgr();
+  await openTagMgr(!fresh);
 }
 
-/* ---------- 残留诊断（书架「检查残留」：只读扫描 + 删无主对象 / 无主书移入回收站） ---------- */
-let diagData = null; // 最近一次扫描结果（删除 / 移入回收站动作读取）
-const fmtBytes = (n) => {
-  n = Number(n) || 0;
-  if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MB';
-  if (n >= 1024) return (n / 1024).toFixed(0) + ' KB';
-  return n + ' B';
-};
-const diagShort = (key) => {
-  const s = String(key || '');
-  return s.length > 64 ? s.slice(0, 30) + '…' + s.slice(-26) : s;
-};
+/* ---------- 残留诊断（书架「检查残留」）→ panels/diag.js 懒加载 ----------
+ * 面板实现（220 行：扫描、渲染、删除动作）搬到了 panels/diag.js —— 书架页永远用不到它，
+ * 首屏不该为它付解析成本。这里只留加载壳与宿主能力表。
+ * 与 uploadCaps() 同一形态：**函数返回**而不是对象字面量，且传的是 modalGen 这类取值函数，
+ * 不是 modalSeq 变量 —— 拆出去后模块拿到的必须是「当前值」，不能是拆分那一刻的快照。 */
+let diagP = null;
 
-/** 全库扫描（含大库 text/ 分窗续扫）：循环带上服务端回传的 textCursor，直到 null 扫完。
- * 期间把 residue/chapterOrphans 增量合并（orphanBooks/summary 只在首页有意义），onPage 回调做进度展示。
- * onPage 返回 false 表示中止（用户在扫描途中关闭弹层）→ 立刻停止后续请求，
- * 不再白烧服务端请求配额，并置 incomplete 标记本次结果不完整。 */
-async function diagScanAll(onPage) {
-  let merged = null;
-  let cursor = '';
-  let incomplete = false;
-  for (let guard = 0; guard < 200; guard++) {
-    const d = await api.diagOrphans(cursor);
-    if (!merged) {
-      merged = d;
-    } else {
-      merged.residue = (merged.residue || []).concat(d.residue || []);
-      // #146 P3-5：未核验桶也必须跨窗合并，否则首页之外的未核验对象会凭空消失
-      merged.unverified = (merged.unverified || []).concat(d.unverified || []);
-      merged.chapterOrphans = (merged.chapterOrphans || []).concat(d.chapterOrphans || []);
-      merged.scannedAt = d.scannedAt;
-      merged.scannedPages = (merged.scannedPages || 0) + (d.scannedPages || 0);
-    }
-    incomplete = incomplete || !!d.incomplete;
-    cursor = d.textCursor || '';
-    if (!cursor) break;
-    if (onPage && onPage(merged) === false) {
-      incomplete = true; // 用户中止：结果不完整，不再继续翻页
-      break;
-    }
-  }
-  if (cursor) incomplete = true; // 200 页守卫耗尽但游标没走完：结果不完整，别谎报「扫描完整」（用户会据此放心地「删除全部」）
-  merged.incomplete = incomplete;
-  return merged;
+function diagCaps() {
+  return { api, toast, handleAuth, openModal, closeModal, confirmModal, modalGen };
 }
 
-async function openDiag() {
-  openModal('<h3>残留检查</h3><p class="modal-sub">正在扫描全库对象…</p>');
-  const seq = modalSeq; // L12 世代令牌（openModal 已推进，此刻取号）：扫描途中用户若打开别的
-  // 弹层（如编辑信息），迟到的扫描结果会把别人弹层的内容整块顶掉 —— 输入到一半的数据全丢。
-  // 旧实现只看 mask 显隐，挡不住「mask 可见但开着的是别的弹层」。
-  try {
-    diagData = await diagScanAll((m) => {
-      if (els.modalMask.classList.contains('hidden')) return false; // 已关闭 → 中止后续扫描
-      if (seq !== modalSeq) return false; // 弹层已被换掉 → 中止，别污染别人的弹层
-      const el = $('.modal-sub', els.modalBox);
-      if (el) el.textContent = `正在扫描全库对象… 已扫 ${m.scannedPages || 0} 页，暂发现 ${(m.residue || []).length + (m.chapterOrphans || []).length} 项残留`;
-      return true;
-    });
-    if (seq !== modalSeq || els.modalMask.classList.contains('hidden')) return; // 已换层/已关闭
-    renderDiag();
-  } catch (e) {
-    if (handleAuth(e)) return; // 会话过期：收敛（finishLogout 已关弹层并切登录页）
-    if (seq !== modalSeq || els.modalMask.classList.contains('hidden')) return;
-    els.modalBox.innerHTML = `<h3>残留检查</h3>
-      <p class="modal-sub">扫描失败：${esc(e.message || e)}</p>
-      <div class="m-acts"><button class="ghost" id="diagErrClose" type="button">关闭</button></div>`;
-    $('#diagErrClose', els.modalBox).addEventListener('click', closeModal);
+function ensureDiag() {
+  if (!diagP) {
+    diagP = import('./panels/diag.js')
+      .then((m) => {
+        m.init(diagCaps()); // init 幂等（模块内 _bound 守卫），重复调用只刷新宿主能力
+        return m;
+      })
+      .catch((e) => {
+        diagP = null;
+        throw e;
+      });
   }
+  return diagP;
 }
 
-async function diagRefresh() {
-  const seq = modalSeq; // 同 openDiag：诊断面板内的操作等待期间用户可能换了弹层
-  try {
-    // #146 P3-6：与 openDiag 用同一道中止回调 —— 扫描途中用户关掉弹层/换了弹层就停止后续请求，
-    // 不再白烧每窗 12 页的服务端子请求配额（旧实现传 null，一路扫到底，结果还被 seq 判据丢掉）。
-    diagData = await diagScanAll(() => {
-      if (seq !== modalSeq || els.modalMask.classList.contains('hidden')) return false;
-      return true;
-    });
-  } catch (e) {
-    if (handleAuth(e)) return;
-    toast('扫描失败：' + (e.message || e), 2200);
-    return;
-  }
-  if (seq !== modalSeq) return; // 弹层已被换掉：迟到结果不渲染
-  renderDiag(); // 无论面板当前是否可见都渲染（调用方需保证面板开着；可见性由 openDiag 入口控制）
-}
-
-function renderDiag() {
-  const d = diagData;
-  const rs = d.residue || [];
-  const obs = d.orphanBooks || [];
-  const cos = d.chapterOrphans || [];
-  const unregCos = cos.filter((o) => !o.known); // 未登记的孤儿才一键清；已登记的交给惰性清理
-  const unv = d.unverified || []; // #146 P3-5：清单被截断时无法判断归属的对象（只展示，不给一键删）
-  const total = rs.length + obs.length + cos.length + unv.length;
-  // #146 P3-5：本次扫描不完整（预算不足 / 用户中止 / 清单截断）时禁用「删除全部」——
-  // 没核验完就批量删，等于拿「没看见」当「没有引用」，删掉的是无主书的正文或原件，且不可恢复。
-  const delAllOff = d.incomplete
-    ? ' disabled title="本次扫描不完整：还有对象未核验，禁用一键删除（可先重新扫描）"'
-    : '';
-  const badge = total ? `<span class="diag-badge diag-badge-warn">发现 ${total} 项残留</span>` : `<span class="diag-badge diag-badge-ok">一切干净</span>`;
-
-  const sec = (dotCls, title, n, bodyHtml) => `<div class="diag-sec">
-    <p class="diag-sec-head"><span class="diag-dot ${dotCls}"></span>${esc(title)}<span class="diag-count">${n}</span></p>
-    ${bodyHtml}</div>`;
-
-  const objRow = (o, extra) => `<div class="diag-row">
-    <div class="diag-row-main">
-      <code class="diag-key" title="${esc(o.key)}">${esc(diagShort(o.key))}</code>
-      <div class="diag-row-sub">${fmtBytes(o.size)}${extra || ''}</div>
-    </div>
-    <button class="ghost slim" type="button" data-diag="del-one" data-key="${esc(o.key)}">删除</button>
-  </div>`;
-
-  const bookRow = (b) => `<div class="diag-row">
-    <div class="diag-row-main">
-      <span class="diag-name">${esc(b.title || '（未命名）')}</span>
-      <div class="diag-row-sub">${fmtBytes(b.size)} · ${b.chapterCount || 0} 章 · ${esc(b.status)}${b.texts ? ` · 关联正文 ${b.texts} 段` : ''}</div>
-    </div>
-    <button class="ghost slim" type="button" data-diag="move-book" data-id="${esc(b.id)}" data-title="${esc(b.title || '')}">移入回收站</button>
-  </div>`;
-
-  const chTag = (o) => (o.known ? ' · <span class="diag-tag">已在惰性清理名单</span>' : ' · <span class="diag-tag diag-tag-orphan">未登记</span>');
-  // 未能核验的行：**故意不渲染任何删除按钮**（单删也不行 —— 归属没确认就删，同样可能删掉无主书正文）
-  const unvRow = (o) => '<div class="diag-row"><div class="diag-row-main"><code class="diag-key" title="' +
-    esc(o.key) + '">' + esc(diagShort(o.key)) + '</code><div class="diag-row-sub">' +
-    fmtBytes(o.size) + '</div></div></div>';
-
-  let body;
-  if (!total) {
-    body = `<p class="diag-clean">库中无残留文件：所有对象都能被书架或回收站引用到。</p>`;
-  } else {
-    body = sec('diag-dot-red', '已删书的残留对象', rs.length,
-      rs.length ? `<div class="diag-rows">${rs.map((o) => objRow(o, '')).join('')}</div>
-        <p class="diag-group-acts"><button class="ghost slim" type="button" data-diag="del-all" data-what="residue"${delAllOff}>删除全部 ${rs.length} 项</button></p>`
-        : '<p class="diag-none">无</p>')
-      + sec('diag-dot-amber', '未入架的无主书', obs.length,
-        obs.length ? `<div class="diag-rows">${obs.map((b) => bookRow(b)).join('')}</div>`
-          : '<p class="diag-none">无</p>')
-      + sec('diag-dot-gray', '章节孤儿', cos.length,
-        cos.length ? `<div class="diag-rows">${cos.map((o) => objRow(o, ` · ${esc(o.bookTitle || o.bookId)}${chTag(o)}`)).join('')}</div>
-          ${unregCos.length ? `<p class="diag-group-acts"><button class="ghost slim" type="button" data-diag="del-all" data-what="chapters"${delAllOff}>删除未登记孤儿 ${unregCos.length} 项</button></p>` : '<p class="diag-group-acts muted">已登记孤儿由惰性清理自动删除</p>'}`
-          : '<p class="diag-none">无（自动惰性清理工作正常）</p>')
-      + (unv.length ? sec('diag-dot-gray', '未能核验的对象', unv.length,
-        '<div class="diag-rows">' + unv.map(unvRow).join('') + '</div>' +
-        '<p class="diag-group-acts muted">清单被截断时无法判断归属：可能是未入架书的正文或原件，先用「移入回收站」保全，这里不提供删除</p>') : '');
-  }
-
-  openModal(`<h3>残留检查</h3>
-    <p class="modal-sub">扫描于 ${new Date(d.scannedAt).toLocaleString()} · 在架 ${d.liveBooks} 本 ${badge}${d.incomplete ? '<span class="diag-tag diag-tag-orphan"> · 部分书因预算所限未能核验，结果可能不完整</span>' : ''}</p>
-    <div class="diag-body">${body}</div>
-    <div class="m-acts">
-      <button class="ghost" id="diagRefreshBtn" type="button">重新扫描</button>
-      <button class="primary" id="diagCloseBtn" type="button">关闭</button>
-    </div>`);
-  els.modalBox.classList.add('diag'); // 诊断面板加宽（openModal 会先清掉旧类）
-  $('#diagCloseBtn', els.modalBox).addEventListener('click', closeModal);
-  $('#diagRefreshBtn', els.modalBox).addEventListener('click', () => diagRefresh());
-}
-
-/* modalBox 上一次性委托：诊断动作（由 init 绑定；diagData 为空时忽略） */
-async function onDiagBoxClick(e) {
-  const btn = e.target.closest('[data-diag]');
-  if (!btn || !diagData) return;
-  const act = btn.dataset.diag;
-  if (act === 'del-one') {
-    const key = btn.dataset.key;
-    if (!(await confirmModal(`永久删除无主对象「${diagShort(key)}」？此操作不可恢复。`, '删除'))) return;
-    try {
-      const r1 = await api.purgeOrphans([key]);
-      toast(r1 && r1.deleted ? '已删除 1 个对象' : '对象已在引用中，未删除', 1400);
-      await diagRefresh();
-    } catch (err) {
-      if (handleAuth(err)) return;
-      toast('删除失败：' + (err.message || err), 2400);
-    }
-  } else if (act === 'del-all') {
-    // #146 P3-5：按钮已 disabled（浏览器不会派发 click），这里再拦一道 —— disabled 只是 UI 约定，
-    // 键盘/脚本触发或将来别的入口复用时，必须由业务判据兜住。
-    if (diagData.incomplete) {
-      toast('本次扫描不完整，还有对象未核验：请先重新扫描，再决定是否批量删除', 2800);
-      return;
-    }
-    const src = btn.dataset.what === 'residue' ? diagData.residue : (diagData.chapterOrphans || []).filter((o) => !o.known);
-    const keys = src.map((o) => o.key);
-    if (!keys.length) return;
-    if (!(await confirmModal(`永久删除 ${keys.length} 个无主对象？此操作不可恢复。`, '全部删除'))) return;
-    try {
-      // L15：服务端按子请求预算分批，装不下的原样回传 deferred —— 续调循环收在 api.purgeOrphansAll
-      // （循环消费 deferred 直到清空，skipped 逐轮累加），这里只管措辞。
-      const { done, skipped, pending } = await api.purgeOrphansAll(keys);
-      toast(
-        (done ? `已删除 ${done} 个对象` : '没有可删除的对象') +
-          (skipped ? `（${skipped} 个仍在引用中，未删除）` : '') +
-          (pending.length ? `（还有 ${pending.length} 个未处理完，可再点一次）` : ''),
-        2400
-      );
-      await diagRefresh();
-    } catch (err) {
-      if (handleAuth(err)) return;
-      toast('删除失败：' + (err.message || err), 2400);
-    }
-  } else if (act === 'move-book') {
-    const id = btn.dataset.id;
-    const title = btn.dataset.title;
-    // 不套 esc()：confirmModal 内部已统一转义，再 esc 一次会把 & 显示成 &amp;
-    if (!(await confirmModal(`把未入架的书《${title || '未命名'}》移入回收站？可在回收站恢复或彻底删除。`, '移入回收站'))) return;
-    try {
-      await api.deleteBook(id); // 服务端 softDelete 已支持无主书
-      toast('已移入回收站', 1600);
-      await diagRefresh();
-    } catch (err) {
-      if (handleAuth(err)) return;
-      toast('操作失败：' + (err.message || err), 2400);
-    }
-  }
+/** 打开残留检查（顶栏「⋯」菜单入口）。首次点击才加载 panels/diag.js。 */
+function openDiag() {
+  ensureDiag()
+    .then((m) => m.open())
+    .catch((e) => toast('残留检查加载失败：' + (e.message || e), 2400));
 }
 
 /* ---------- 导出清洗后 txt（F13，共用 exporter.js） ---------- */
@@ -2308,5 +2249,5 @@ async function clearTrashFlow() {
 
 // 上传会话状态（会话对象 / uploading / importing / createdId / rawInflightReq）
 // 统一由 upload/session.js 持有：本文件只通过它的 API 读写，不再有模块级裸变量。
-// 会话对象形状：{ title, bytes, preview, updating:null|{id,op,book}, keepRaw, cleanOpts }
+// 会话对象形状：{ title, bytes, preview, updating:null|{id,op,book}, keepRaw }
 

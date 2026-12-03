@@ -44,6 +44,9 @@ const HOST = {
   parseTagInput: (s) => String(s || '').split(/[,，]/).map((x) => x.trim()).filter(Boolean),
   modalGen: () => seq,
   modalTake: () => ++seq,
+  // 2026-12-03 审计新增：编辑器在打开时注册「关闭前收尾」，Esc/遮罩关闭也刷新书架摘要。
+  // 桩里按 app.js 的语义存下钩子，closeModal 前由测试显式触发。
+  setModalCloseHook: (fn) => { HOST._hook = fn; },
 };
 provide(HOST);
 

@@ -99,6 +99,8 @@ export async function handleFiles(files) {
   // → 会话 = B 的正文 + A 的书名。预览面板有部分可发现性，但同一本书两个版本几乎不可辨。
   // setReading(true) 在此期间让第二个入口被 isBusy 拦下（粘贴入口的判据同在监听层）。
   upSession.setReading(true);
+  // 新一次上传流程：解除上一次登出留下的取消闩锁（放在 begin 之外，见 session.js 的注释）
+  upSession.resume();
   try {
     if (files.length > 1) {
       // 「不分章」是逐本预览时的一次性选择（勾选前用户看到的是这一本的章数）。批量导入没有
@@ -160,6 +162,9 @@ async function importBatch(files, prevNoSplit = false) {
     // 书**，把它移进回收站。单文件路径靠 onConfirm 开头那次清零侥幸掩盖，批量这里没有这道清场。
     upSession.setCreatedId(null);
     for (let i = 0; i < n; i++) {
+      // 登出 / 换会话已终止本次导入：立刻停手。不刹车的话每本都 401，且每轮都会 begin() 重建
+      // 会话把正文重新读进内存（共享设备隐私残留），最后在登录页弹「失败 N 本」。
+      if (upSession.cancelled()) break;
       const file = files[i];
       const title = file.name.replace(/\.(txt|text)$/i, '').trim() || ('未命名_' + (i + 1));
       // #146 P2-1：逐本复位。批量没有下拉 UI，上一本切到手选编码会静默把整批都带歪。
@@ -215,8 +220,10 @@ async function importBatch(files, prevNoSplit = false) {
     els.upProgWrap.classList.add('hidden');
     els.upConfirm.disabled = false;
   }
+  const aborted = upSession.cancelled();
   upSession.clear();
   els.upFile.value = '';
+  if (aborted) return; // 已被登出终止：界面已回登录页，别把「成功 0 本 · 失败 N 本」打上去
   toast([`成功 ${ok} 本`, skip ? `同名跳过 ${skip} 本` : '', fail ? `失败 ${fail} 本` : '', rawFail ? `原件缺失 ${rawFail} 本（重洗不可用）` : ''].filter(Boolean).join(' · '), 3200);
   // #145 P3-12c：0 章文件逐本留名（通常是编码识别失败/空文件）。
   if (failTitles.length) toast(`未解析出章节：${failTitles.join('、')}`, 4200);

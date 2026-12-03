@@ -308,7 +308,7 @@ async function renderChapter(idx, restoreRatio) {
   els.art.innerHTML = '';
   const ch = state.chapters[idx];
   // 未命中内存缓存时先摆一句「正在载入…」（2026-11-03 全站审计）：正文区上面已经清空，
-  // 旧实现在这个往返里就是一块空白 —— 只预取了下一章，往回翻 / 跳章 / 弱网都会命中这条路径，
+  // 旧实现在这个往返里就是一块空白 —— 预取只覆盖前向两章，往回翻 / 跳章 / 弱网都会命中这条路径，
   // 用户看到的是「点了目录，屏幕白了一下」而不是「在加载」。命中缓存时不插，避免闪一下。
   if (!state.cache.has(book.id + '#' + ch.key)) {
     const wait = document.createElement('p');
@@ -372,8 +372,14 @@ async function renderChapter(idx, restoreRatio) {
     saveProgress(); // 翻章即同步云端（一章一次写，频率低）：保证「继续阅读/最近在读」跨设备准确
   }
   markCur();
-  // 预取下一章（静默）
-  if (idx + 1 < state.chapters.length) loadChapter(idx + 1).catch(() => {});
+  // 预取后续两章（静默）。为什么不是只 +1：连续翻页是阅读的常态，+1 只够覆盖「紧接着的
+  // 那一次」，用户点第二次「下一章」时又要等一个往返。+2 让第二次也命中内存。
+  // 命中 state.cache / state.inflight 时零网络（同章并发已合并），整本离线时顺带补写 IDB。
+  // 成本边界：只多一次「读一章就退出」场景的预热读；同一 URL 的响应是 immutable，
+  // 浏览器缓存命中后不再打 Worker，所以 R2 Class B 不会随翻页次数线性增长。
+  for (let k = idx + 1; k <= idx + 2 && k < state.chapters.length; k++) {
+    loadChapter(k).catch(() => {});
+  }
 }
 
 async function loadChapter(idx) {
@@ -690,6 +696,11 @@ function applyPref() {
   els.art.style.lineHeight = String(state.pref.lh);
   if (els.ppFsRange) els.ppFsRange.value = String(state.pref.fs);
   if (els.ppLhRange) els.ppLhRange.value = String(state.pref.lh);
+  // 数字标签必须在**每次** applyPref 时更新（2026-12-03 审计）：旧实现只在主题变化时
+  // 走 renderPrefPanel，于是拖字号/行距滑杆时正文与滑杆都变了、<b id="ppFs"> 还停在旧值，
+  // 用户看到「滑杆 24 / 正文 24 / 数字 18」三者不一致，须关掉面板再开才刷新。
+  if (els.ppFs) els.ppFs.textContent = state.pref.fs;
+  if (els.ppLh) els.ppLh.textContent = state.pref.lh.toFixed(2);
   if (appliedTheme !== state.pref.theme) {
     appliedTheme = state.pref.theme;
     renderPrefPanel();
@@ -726,11 +737,9 @@ function setTheme(key) {
   showTip('背景：' + (THEMES.find((t) => t.key === key) || {}).name, 900);
 }
 
-/* 阅读设置面板：同步当前字号/行距文本与背景色块 */
+/* 阅读设置面板：重建背景色块（字号/行距数字由 applyPref 无条件同步，见该函数注释） */
 function renderPrefPanel() {
   if (!els.ppFs || !els.ppLh || !els.ppThemes) return;
-  els.ppFs.textContent = state.pref.fs;
-  els.ppLh.textContent = state.pref.lh.toFixed(2);
   const cur = state.pref.theme;
   els.ppThemes.innerHTML = '';
   for (const t of THEMES) {
@@ -762,6 +771,16 @@ function closePref() {
 
 function savePref() {
   local.setPref(state.pref);
+}
+
+/** 登出时重置阅读偏好（2026-12-03 审计）：`state.pref` 是模块加载时从 localStorage 求值一次的
+ *  模块级状态，而 finishLogout 的 `local.clearAll()` 只删持久层 —— 内存里还是上一会话的字号/
+ *  主题，下一用户打开书直接看到别人的设置，且一动控件 `savePref()` 又把旧偏好写回 localStorage，
+ *  清理被完整绕过。由 app.js 的 closeReaderIfLoaded → resetPref 在登出路径调用。 */
+export function resetPref() {
+  state.pref = defaultPref();
+  appliedTheme = null; // 强制下一次 applyPref 重建面板色块
+  if (els.art) applyPref();
 }
 
 /* ---------- 进度 ---------- */

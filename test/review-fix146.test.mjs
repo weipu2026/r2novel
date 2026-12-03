@@ -71,7 +71,8 @@ test('#146 P3-5 服务端：清单截断时归属不明的对象进 unverified �
 });
 
 test('#146 P3-5 前端：未能核验的行不给任何删除入口，且不完整时禁用「删除全部」', () => {
-  const src = read('public/js/app.js');
+  // 2026-12-03：残留诊断面板整块搬到 panels/diag.js（懒加载），断言目标跟着搬。
+  const src = read('public/js/panels/diag.js');
 
   // unvRow：故意不渲染删除按钮（归属没确认就删，同样可能删掉无主书的正文/原件）
   const i = src.indexOf('const unvRow = (o) =>');
@@ -96,13 +97,15 @@ test('#146 P3-5 前端：未能核验的行不给任何删除入口，且不完�
 });
 
 test('#146 P3-6 diagRefresh 必须给扫描传中止回调（旧实现传 null → 弹层关了还在翻页烧配额）', () => {
-  const body = bodyOf(read('public/js/app.js'), 'async function diagRefresh()');
+  const body = bodyOf(read('public/js/panels/diag.js'), 'async function diagRefresh()');
   assert.match(body, /diagData = await diagScanAll\(\(\) => \{/, 'diagRefresh 必须传中止回调');
   assert.ok(!body.includes('diagScanAll(null)'), '不得再传 null');
+  // 拆分后世代令牌必须走取值函数 modalGen()，不能直接读 app.js 的 modalSeq 变量
+  // （跨模块读变量拿到的是一份快照 → 迟到的扫描结果会把别人的弹层顶掉）。
   assert.match(
     body,
-    /if \(seq !== modalSeq \|\| els\.modalMask\.classList\.contains\('hidden'\)\) return false;/,
-    '中止判据必须与 openDiag 一致：换弹层、关弹层都停'
+    /if \(seq !== host\(\)\.modalGen\(\) \|\| els\.modalMask\.classList\.contains\('hidden'\)\) return false;/,
+    '中止判据必须与 openDiag 一致：换弹层、关弹层都停，且用 modalGen() 取当前世代'
   );
 });
 

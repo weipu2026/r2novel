@@ -79,7 +79,7 @@ cp .dev.vars.example .dev.vars  # 填 ADMIN_PASSWORD / SESSION_SECRET
 
 npm run dev                     # → http://localhost:8088（数据落 data-dev/）
 
-npm test                        # 单测 598 项（另开终端）
+npm test                        # 单测 676 项（另开终端）
 SMOKE_PASSWORD=<.dev.vars 里的 ADMIN_PASSWORD> npm run smoke    # 端到端冒烟 55 项
 SMOKE_PASSWORD=<口令> SMOKE_CLEANUP=1 npm run smoke             # 冒烟 + 自动清走测试书（可重复执行）
 ```
@@ -89,9 +89,9 @@ SMOKE_PASSWORD=<口令> SMOKE_CLEANUP=1 npm run smoke             # 冒烟 + 自
 | 命令 | 说明 |
 |---|---|
 | `npm run dev` | 本地联调服务器（端口 8088，与生产共用同一套路由核心代码） |
-| `npm test` | 598 项单测（`test/*.test.mjs`，49 个文件）：编码清洗分章 + API 全链路 + OPDS + 书库管理 + 审计回归 + 残留诊断 + 批量/标签治理 + 请求体护栏 + 阅读状态 + 星标 + 索引分片 + CSS 规范 + 章节编辑器 DOM 桩回归 + 状态滞后/乐观更新回归 + 作者筛选回归 + 部署预检回归 + 逐轮修复回归（review-fix*） |
+| `npm test` | 676 项单测（`test/*.test.mjs`，55 个文件）：编码清洗分章 + API 全链路 + OPDS + 书库管理 + 审计回归 + 残留诊断 + 批量/标签治理 + 请求体护栏 + 阅读状态 + 星标 + 索引分片 + CSS 规范 + 章节编辑器 DOM 桩回归 + 状态滞后/乐观更新回归 + 作者筛选回归 + 部署预检回归 + 逐轮修复回归（review-fix*） |
 | `npm run smoke` | 端到端冒烟 55 项：M1 全链路 + M2 管理整套 + v1.1 章节编辑 + OPDS 通道；`SMOKE_CLEANUP=1` 结束自动清理测试书 |
-| `npm run check` | 五道门禁：① 跨平台语法检查 ② 跨层依赖白名单（node 侧反向导入）③ 模块一致性（命名导入/再导出存在性、全大写常量漏 import、上传域宿主能力、import/export 路径存在性）④ 三端存储原语同构（9 原语）⑤ SW SHELL 双向比对（静态资源必须预缓存、清单不得指向不存在文件），任一违规 RC=1 |
+| `npm run check` | 五道门禁：① 跨平台语法检查 ② 跨层依赖白名单（node 侧反向导入）③ 模块一致性（命名导入/再导出存在性、全大写常量漏 import、上传域宿主能力、import/export 路径存在性）④ 三端存储原语同构（10 原语）⑤ SW SHELL 双向比对（静态资源必须预缓存、清单不得指向不存在文件），任一违规 RC=1 |
 | `npm run icons` | 重新生成 PWA 图标（零依赖 zlib 手写 PNG） |
 | `npm run deploy` | 本地 `wrangler deploy`（日常部署走 GitHub Actions，见下） |
 
@@ -245,7 +245,7 @@ r2novel/
 │   ├── css/style.css      手机优先 + 桌面（≥900px）三栏阅读布局
 │   └── js/
 │       ├── main.js        启动入口 + PWA 注册
-│       ├── app.js         登录/书架（分类·批量·标签治理）/回收站；上传域经 initUpload() 注入 9 项宿主能力
+│       ├── app.js         登录/书架（分类·批量·标签治理）/回收站；上传域经 uploadCaps() 注入 12 项宿主能力
 │       ├── dom.js         共享 DOM 层（els/$/$$/esc + IC 图标常量，app 与 upload 共用）
 │       ├── reader.js      阅读器（目录双容器/键盘导航/进度/Aa 面板/离线兜底）
 │       ├── store.js       API 客户端 + localStorage 镜像 + 并发拉全章
@@ -254,7 +254,7 @@ r2novel/
 │       ├── ui.js          共用：忙碌层 + toast + 文件下载
 │       ├── exporter.js    共用：导出清洗后 txt
 │       ├── shared-const.js 前后端共用数值协议（唯一来源：批大小/上限/已读完阈值，防数字漂移）
-│       └── upload/        上传域（自 app.js 拆分，单向依赖 app→index→各模块→dom/store/ui，无环）
+│       ├── upload/        上传域（自 app.js 拆分，单向依赖 app→index→各模块→dom/store/ui，无环）
 │           ├── index.js   装配入口：事件接线 + 宿主能力经 ctx 注入
 │           ├── ctx.js     宿主注入点（provide/host，未注入 fail loud）
 │           ├── session.js 上传会话状态（isBusy/clear，init 幂等守卫）
@@ -264,13 +264,15 @@ r2novel/
 │           ├── upload.js  上传核心链路（逐章 + bulk 通道）
 │           ├── editor.js  就地编辑章节（搬自 app.js）
 │           └── rewash.js  重新清洗入口
+│       └── panels/        低频治理面板（懒加载，点开才下载）
+│           └── diag.js    残留检查（自 app.js 拆出 220 行；宿主能力经 diagCaps() 注入）
 ├── scripts/
 │   ├── dev-server.mjs     本地联调服务器（fs store，与生产同一 router）
 │   ├── smoke.mjs          端到端冒烟（SMOKE_CLEANUP=1 自动清理测试书，CI 幂等）
 │   ├── check.mjs          五道门禁：语法 / 跨层依赖白名单 / 模块一致性 / 存储原语同构 / SW SHELL
 │   ├── verify-deploy.mjs  部署后核验：生产静态文件哈希比对（CI 自动跑）
 │   └── gen-icon.mjs       零依赖手写 PNG 图标
-├── test/                  49 个单测文件，598 项（`test/*.test.mjs`，公共脚手架见 _harness.mjs 与 _dom-stub.mjs）
+├── test/                  55 个单测文件，676 项（`test/*.test.mjs`，公共脚手架见 _harness.mjs 与 _dom-stub.mjs）
 ├── .github/workflows/deploy.yml   push main → 测试 → 部署 → 生产冒烟
 ├── wrangler.toml          Worker/R2/限额配置（无凭据无域名）
 └── .dev.vars.example      本地开发变量模板
@@ -301,7 +303,7 @@ r2novel/
 
 | 验证 | 结果 |
 |---|---|
-| 单测（`test/*.test.mjs`，49 个文件，含索引分片专项、章节编辑器 DOM 桩回归与逐轮修复回归） | 598/598 ✓ |
+| 单测（`test/*.test.mjs`，55 个文件，含索引分片专项、章节编辑器 DOM 桩回归与逐轮修复回归） | 676/676 ✓ |
 | 端到端冒烟（M1 全链路 + M2 管理整套 + v1.1 章节编辑 + OPDS 通道） | 55/55 ✓ |
 | 浏览器实测套件（`.ui-tests/` 脚本不入库，本地串行跑） | 全量回归 21 套件全过（含端到端冒烟 55 项） ✓ |
 | 五道门禁（语法 / 跨层依赖 / 模块一致性 / 存储原语同构 / SW SHELL）+ 部署后哈希核验 / wrangler 打包 dry-run | ✓ |

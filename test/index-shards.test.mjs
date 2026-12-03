@@ -18,6 +18,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { KEY } from '../src/router.js';
 import { memStore, req, call, login, readIdxBooks, writeIdxBooks, writeIdxShards, countStore } from './_harness.mjs';
+import { IDX_SHARD_MAX } from '../src/core/const.js';
 import { runBatched } from '../public/js/batch-queue.js';
 
 const ROOT = 'meta/idx/root.json';
@@ -206,16 +207,16 @@ test('自愈极限：分片+片bak 双坏 → 该片书退出书架但 meta 保�
   assert.equal(meta.title, '书1');
 });
 
-test('满片拆分：迁移整块切（500/片）；迁移后新发布触发 upsert 对半拆；拆后读写正常', async () => {
+test(`满片拆分：迁移整块切（${IDX_SHARD_MAX}/片）；迁移后新发布触发 upsert 对半拆；拆后读写正常`, async () => {
   const store = memStore();
   const cookie = await login(store);
-  const books = Array.from({ length: 500 }, (_, i) => mkBook(i));
+  const books = Array.from({ length: IDX_SHARD_MAX }, (_, i) => mkBook(i));
   await seedV1(store, books);
-  await call(store, req('/api/books', { cookie })); // 迁移：整块切，500 本一片
+  await call(store, req('/api/books', { cookie })); // 迁移：整块切，IDX_SHARD_MAX 本一片
   let root = JSON.parse(store._map.get(ROOT));
-  assert.equal(root.shards, 1, '迁移是 500/片整块切，正好 500 本不拆片');
-  assert.equal(JSON.parse(store._map.get(shard(0))).books.length, 500);
-  assert.equal(JSON.parse(store._map.get(shard(0) + '.bak')).books.length, 500, '首份内容即 bak 基线');
+  assert.equal(root.shards, 1, `迁移是 ${IDX_SHARD_MAX}/片整块切，正好满片不拆`);
+  assert.equal(JSON.parse(store._map.get(shard(0))).books.length, IDX_SHARD_MAX);
+  assert.equal(JSON.parse(store._map.get(shard(0) + '.bak')).books.length, IDX_SHARD_MAX, '首份内容即 bak 基线');
 
   // 第 501 本：走 **upsert** 路径（新发布的书），这才真正覆盖「满片对半拆」那段代码
   const nid = await mkReady(store, cookie, '第五百零一本');
@@ -223,8 +224,8 @@ test('满片拆分：迁移整块切（500/片）；迁移后新发布触发 ups
   assert.equal(root.shards, 2, '满片后新增 → 对半拆成两片');
   const s0 = JSON.parse(store._map.get(shard(0))).books;
   const s1 = JSON.parse(store._map.get(shard(1))).books;
-  assert.equal(s0.length + s1.length, 501, '拆分不丢书');
-  assert.ok(s0.length <= 500 && s1.length <= 500, '单片不超上限');
+  assert.equal(s0.length + s1.length, IDX_SHARD_MAX + 1, '拆分不丢书');
+  assert.ok(s0.length <= IDX_SHARD_MAX && s1.length <= IDX_SHARD_MAX, '单片不超上限');
   assert.equal(root.map[nid], 1, '新书归属尾片');
   assert.equal(s1[s1.length - 1].id, nid, '新书是尾片最后一本');
 
@@ -233,15 +234,23 @@ test('满片拆分：迁移整块切（500/片）；迁移后新发布触发 ups
   assert.equal(p.status, 200);
   const after = (await readIdxBooks(store)).find((b) => b.id === nid);
   assert.equal(after.star, true);
-  assert.equal((await readIdxBooks(store)).length, 501);
+  assert.equal((await readIdxBooks(store)).length, IDX_SHARD_MAX + 1);
 });
 
 test('批量预算：18 本散在多片时按预算裁剪，deferred 原样回传并可续调到底', async () => {
   const store = memStore();
   const cookie = await login(store);
-  const books = Array.from({ length: 2001 }, (_, i) => mkBook(i)); // 迁移 → 5 片（500×4+1）
-  await seedV1(store, books);
-  await call(store, req('/api/books', { cookie }));
+  // 显式造 5 片（500×4+1）而不是靠迁移切：本用例的预算数学绑定 k=5，
+  // 不能随 IDX_SHARD_MAX 漂移（切法一改，断言里的 8/6/4 就全失去意义）。
+  const books = Array.from({ length: 2001 }, (_, i) => mkBook(i));
+  await seedMetas(store, books);
+  await writeIdxShards(store, [
+    books.slice(0, 500),
+    books.slice(500, 1000),
+    books.slice(1000, 1500),
+    books.slice(1500, 2000),
+    books.slice(2000),
+  ]);
   const root = JSON.parse(store._map.get(ROOT));
   assert.equal(root.shards, 5);
 

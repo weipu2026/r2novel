@@ -45,7 +45,7 @@ console.log(`SYNTAX_OK · ${files.length} files`);
 /* ══════════════ ② public 模块一致性 ══════════════ */
 
 const PUBLIC = path.join(ROOT, 'public');
-/** init() 注入给 upload/ 的宿主能力 —— 从 app.js 的 `initUpload({ ... })` 实参里**自动抽取**，
+/** init() 注入给 upload/ 的宿主能力 —— 从 app.js 的 `uploadCaps()` 返回值里**自动抽取**，
  *  不再手写镜像（手写的那份在 app.js 改了注入名单后极易忘记同步）。识别 ES6 简写与 `k: v` 两种写法。 */
 const HOST_CAPS = (() => {
   const p = path.join(PUBLIC, 'js', 'app.js');
@@ -56,8 +56,8 @@ const HOST_CAPS = (() => {
     process.exit(1);
   }
   const code = stripCode(fs.readFileSync(p, 'utf8')); // 函数声明会提升，可先用后定义
-  // #149 代码分割：上传域改成按需加载后，宿主能力表从 `initUpload({...})` 的实参搬到
-  // `uploadCaps()` 的返回值（延迟到首次 openUpload 才注入）。锚点跟着搬，
+  // #149 代码分割：上传域改成按需加载后，宿主能力表改由 `uploadCaps()` 的返回值提供
+  // （延迟到首次 openUpload 才注入）。锚点跟着搬，
   // 但 fail-loud 的纪律一点不变 —— 锚点找不到仍是硬失败，不静默空转。
   const i = code.indexOf('function uploadCaps()');
   if (i < 0) {
@@ -356,6 +356,17 @@ console.log(`MODULE_OK · ${publicFiles.length} files`);
       say('CONST DUP', `wrangler.toml [vars] 重复定义 ${k}：默认值只在 shared-const.js 一处，副本会让生产与本地静默漂移`);
     }
   }
+  // 第二类「代码兜底键」（2026-12-03 审计）：默认值不在 shared-const.js，而在 src 代码的
+  // `Number(env.X) || <默认>` 里（auth.js 的 SESSION_DAYS、brute.js 的三个 BRUTE_*）。
+  // 它们同样不允许在 wrangler.toml 写副本 —— 改代码兜底忘改 toml（或反之）就是线上/本地
+  // 静默漂移，而旧门禁只认 ENV_DEFAULT_KEYS，盖不到这几个键。要改就改代码兜底并发版
+  //（别用 dashboard 覆盖：wrangler deploy 会按配置同步 vars，未声明的 dashboard 变量每次部署即被删）。
+  const CODE_FALLBACK_KEYS = ['SESSION_DAYS', 'BRUTE_LIMIT', 'BRUTE_LOCK_MS', 'BRUTE_LOCK_MAX_MS'];
+  for (const k of CODE_FALLBACK_KEYS) {
+    if (new RegExp(`^[ \t]*${k}[ \t]*=`, 'm').test(varsBlock)) {
+      say('CONST DUP', `wrangler.toml [vars] 重复定义 ${k}：默认值在 src 代码兜底，副本会让生产与本地静默漂移`);
+    }
+  }
   for (const f of files) {
     const src = stripLits(fs.readFileSync(f, 'utf8'));
     // 复查 P2-4：旧模式只认「Number( 紧跟 env.」一种形态，漏掉 process.env 前缀（dev-server 的
@@ -394,15 +405,37 @@ console.log(`MODULE_OK · ${publicFiles.length} files`);
       else if (src[k] === '}') { depth--; if (!depth) { close = k; break; } }
     }
     const block = close < 0 ? src.slice(open) : src.slice(open, close + 1);
-    sets.push({ label, names: new Set([...block.matchAll(/^[ \t]*async\s+([A-Za-z_$][\w$]*)\s*\(/gm)].map((x) => x[1])) });
+    // 除了方法名，还要比**形参个数**（2026-12-03 审计）：旧门禁只抽 async 方法名，于是
+    // test/_harness.mjs 的 list(prefix = '') 少 maxPages/startCursor 两参、恒 truncated:false，
+    // 照样判 STORE_API_OK —— 依赖分页的 API 行为在测试里永远跑不到真实语义。
+    // 形参名三端可以不同（生产 maxPages / 桩 maxPages），但个数必须一致。
+    const arity = (params) => {
+      const p = params.trim();
+      if (!p) return 0;
+      let depth = 0, n = 1;
+      for (const ch of p) {
+        if ('([{'.includes(ch)) depth++;
+        else if (')]}'.includes(ch)) depth--;
+        else if (ch === ',' && depth === 0) n++;
+      }
+      return n;
+    };
+    sets.push({
+      label,
+      names: new Map([...block.matchAll(/^[ \t]*async\s+([A-Za-z_$][\w$]*)\s*\(([^)]*)\)/gm)].map((m) => [m[1], arity(m[2])])),
+    });
   }
   if (sets.length === targets.length) {
     const base = sets[0];
     for (const s of sets.slice(1)) {
-      for (const n of base.names) if (!s.names.has(n)) say('STORE API', `${s.label} 缺原语 ${n}（${base.label} 有）`);
-      for (const n of s.names) if (!base.names.has(n)) say('STORE API', `${base.label} 缺原语 ${n}（${s.label} 有）`);
+      for (const [n, a] of base.names) {
+        if (!s.names.has(n)) { say('STORE API', `${s.label} 缺原语 ${n}（${base.label} 有）`); continue; }
+        const b = s.names.get(n);
+        if (b !== a) say('STORE API', `${s.label} 的 ${n} 形参 ${b} 个 ≠ ${base.label} 的 ${a} 个（签名漂移，测试桩跑不到真实语义）`);
+      }
+      for (const [n] of s.names) if (!base.names.has(n)) say('STORE API', `${base.label} 缺原语 ${n}（${s.label} 有）`);
     }
-    if (problems === mark) console.log(`STORE_API_OK · 三端同构 · ${base.names.size} 原语（${[...base.names].join(' ')}）`);
+    if (problems === mark) console.log(`STORE_API_OK · 三端同构 · ${base.names.size} 原语（${[...base.names.keys()].join(' ')}）`);
   }
 }
 

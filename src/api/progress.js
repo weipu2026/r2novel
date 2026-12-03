@@ -115,6 +115,13 @@ async function apiProgressPut(req, store, id) {
     // 恶意/异常客户端可能直接 PUT 超章数 ch；正常前端已 clamp，这里做服务端兜底。
     const cap = Number(book.chapterCount) || 0;
     const mch = cap > 0 && ch > cap ? cap : ch;
+    // 真值也一并压回（2026-12-03 审计）：上面 putText 写的是原始 ch，GET /api/progress 会把它
+    // 原样返回 —— 旧客户端/外部探针 PUT 一个超大 ch 后，恢复阅读会定位到不存在的章节。
+    // 正常前端已 clamp，只有异常输入走到这里；多一次写，且只在越界时发生（正常路径零成本）。
+    if (mch !== ch) {
+      data = { ...data, ch: mch };
+      await store.putText(KEY.progress(id), JSON.stringify(data));
+    }
     const cur = book.prog;
     // 刷新条件＝「换章」或「读完状态翻转」。
     // 原实现只有前者：而读完一本书的典型动作是停在末章继续往下滚到底——章号不变、

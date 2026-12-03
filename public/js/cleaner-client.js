@@ -26,8 +26,12 @@ const TIMEOUT_MS = 30000;
 /** 让 Worker 彻底失效：在途请求全部拒绝 + 实例销毁（下次调用重建）。
  *  每一次拒绝都会让对应调用的 catch 走到「回退主线程同步清洗」—— 宁可卡几秒出结果，
  *  也不能把用户钉在一张永不撤除的遮罩上（preview 的遮罩是 position:fixed; inset:0）。 */
-function killWorker(err) {
+function killWorker(err, cancelled = false) {
   const e = err instanceof Error ? err : new Error('Worker 已失效');
+  // 「取消」（登出/换会话）与「故障」必须区分（2026-12-03 审计）：故障要回退主线程同步重跑，
+  // 取消绝对不能 —— 那会在 clearDetMemo() 之后把整本 bytes 与解码全文又写回检测缓存
+  //（登出后仍能拿到全书正文的隐私残留），并在登出瞬间对 50MB 文本做主线程同步解析。
+  e.cancelled = !!cancelled;
   for (const [, p] of pending) p.reject(e);
   pending.clear();
   if (worker) {
@@ -92,8 +96,10 @@ export async function processBookOff(bytes, opts) {
       }
     });
   } catch (e) {
-    console.warn('[cleaner] Worker 路径失败，回退主线程', e);
     pending.delete(id);
+    // 取消不是失败：不回退（见 killWorker 注释），直接冒泡让调用方作废本轮。
+    if (e && e.cancelled) throw e;
+    console.warn('[cleaner] Worker 路径失败，回退主线程', e);
     return cleaner.processBook(bytes, opts);
   } finally {
     if (timer) clearTimeout(timer);
@@ -102,7 +108,7 @@ export async function processBookOff(bytes, opts) {
 
 /** 退出登录 / 换会话时调用：终止 Worker，释放它那份 cleaner.js 实例 */
 export function disposeCleaner() {
-  killWorker(new Error('已取消'));
+  killWorker(new Error('已取消'), true); // 取消态：在途请求不得回退同步重跑
   // 顺带释放 cleaner 的编码检测缓存（R150 P2-8）：它持有上一本书的 bytes 与解码全文，
   // 50 MB 原件 ≈ 50 MB 字节 + 100 MB 级字符串，常驻到下一次解析 —— 移动端 OOM 诱因，
   // 共享设备上也是「登出后仍能拿到一整本书正文」的隐私残留。

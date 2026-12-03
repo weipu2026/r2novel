@@ -161,16 +161,21 @@ test('P1-6 finishLogout 必须先关弹层再切视图（遮罩否则盖住登�
 
 test('P1-7 四处 catch 必须接入 handleAuth（英文 unauthorized 死循环）', () => {
   const src = read('public/js/app.js');
-  // 逐个函数切片，检查其 catch 块内是否调 handleAuth
+  // 2026-12-03：残留诊断面板搬到 panels/diag.js（懒加载），锚点跟着搬家 ——
+  // 断言要求的行为不变：扫描/删除路径的 catch 必须收敛 401，否则弹层关不掉、用户困在空白页。
+  const diagSrc = read('public/js/panels/diag.js');
+  // 逐个函数切片，检查其 catch 块内是否调 handleAuth（第三项 = 该函数所在文件）
   const cases = [
-    ['openTagMgr', 'data = await api.tags();'],
-    ['openDiag', 'diagData = await diagScanAll'],
-    ['tagMergeRun', 'const r = await api.tagsMerge(from, to);'],
+    // 2026-12-03 起清单优先从内存书架派生（countTags），服务端调用退到三元表达式的另一支；
+    // 锚点改钉那个调用本身，两种路径都在它的后面接 catch。
+    ['openTagMgr', 'await api.tags()', src],
+    ['openDiag', 'diagData = await diagScanAll', diagSrc],
+    ['tagMergeRun', 'const r = await api.tagsMerge(from, to);', src],
   ];
-  for (const [fn, anchor] of cases) {
-    const i = src.indexOf(`function ${fn}(`);
-    assert.ok(i > 0, `找不到 ${fn}`);
-    const slice = src.slice(i, i + 2600);
+  for (const [fn, anchor, source] of cases) {
+    const i = source.indexOf(`function ${fn}(`);
+    assert.ok(i > 0, `找不到 ${fn}（app.js 与 panels/diag.js 都未命中）`);
+    const slice = source.slice(i, i + 2600);
     const a = slice.indexOf(anchor);
     assert.ok(a > 0, `${fn}: 找不到锚点 ${anchor}`);
     // 从锚点往后找该函数内的 catch 块
@@ -194,8 +199,11 @@ test('P1-7 四处 catch 必须接入 handleAuth（英文 unauthorized 死循环�
 
 test('P1-7 收敛总数不得回退（handleAuth 覆盖 401 的调用点）', () => {
   const src = read('public/js/app.js');
-  const n = (src.match(/handleAuth\(/g) || []).length;
-  assert.ok(n >= 16, `handleAuth 调用点仅 ${n} 处，上轮审计后应 ≥16（新增 openTagMgr/openDiag/tagMergeRun/renderShelfError）`);
+  // 诊断面板拆出去后，它的收敛点不再计入 app.js —— 统计必须把两个文件加起来，
+  // 否则「拆分」会被误读成「收敛回退」，而真正的回退（删掉某处 handleAuth）反而被掩盖。
+  const diagSrc = read('public/js/panels/diag.js');
+  const n = (src.match(/handleAuth\(/g) || []).length + (diagSrc.match(/handleAuth\(/g) || []).length;
+  assert.ok(n >= 16, `handleAuth 调用点仅 ${n} 处（app.js + panels/diag.js），上轮审计后应 ≥16（含 openTagMgr/openDiag/tagMergeRun/renderShelfError）`);
 });
 
 test('P2 finishLogout 必须复位排序下拉框（静态 DOM 不随视图重建）', () => {

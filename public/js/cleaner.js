@@ -192,13 +192,14 @@ export function detectEncoding(bytes) {
   // 稳定排序：同分时保持 utf-8 → gb18030 → big5 优先级（全 ASCII 文本默认 utf-8）
   cands.sort((a, b) => b.score - a.score);
   const top = cands[0];
-  // 整篇 U+FFFD 计数只对胜者算一次。utf-16 候选在门槛里已经算过整篇口径（replaced===0 才入列），
-  // 直接复用，别把同一份 50MB 字节再解一遍。
-  const topReplaced = top.replaced == null ? countReplaced(decodeText(bin, top.encoding)) : top.replaced;
+  // 整篇只解一次并复用（2026-12-03 审计）：旧实现 decodeText 调两次（一次数 U+FFFD、一次取 text），
+  // 50MB 书就是两遍 100MB 级字符串分配 + 两遍逐码位扫描 —— 与「整篇只解这一次」的注释直接矛盾。
+  // utf-16 候选在门槛里已算过整篇 replaced（===0 才入列），这里直接复用，不再解。
+  const fullText = decodeText(bin, top.encoding) || '';
+  const topReplaced = top.replaced == null ? countReplaced(fullText) : top.replaced;
   return {
     encoding: top.encoding,
-    // 整篇只解这一次（fatal 优先 → 失败退宽容，M3 语义不变）
-    text: decodeText(bin, top.encoding) || '',
+    text: fullText,
     replaced: topReplaced || 0,
     score: top.score,
     // candidates 只保留排序依据（preview.js 的手动编码池按 score > -100 筛 encoding）。
@@ -928,7 +929,9 @@ export function fitChapters(chapters, maxBytes = FIT_CHAPTER_BYTES) {
       start = end;
     }
     extra += parts.length - 1;
-    parts.forEach((content, i) => out.push({ ...c, content, title: parts.length === 1 ? titleBase : titleBase + '（' + (i + 1) + '）' }));
+    // parts.length 恒 ≥2：进入这里的前提是 bytes.length > maxBytes，循环至少切两刀
+    //（2026-12-03 审计：原来的 `parts.length === 1 ? titleBase : ...` 单块分支不可达）
+    parts.forEach((content, i) => out.push({ ...c, content, title: titleBase + '（' + (i + 1) + '）' }));
   }
   return { chapters: out, extra };
 }

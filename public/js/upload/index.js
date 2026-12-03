@@ -14,6 +14,7 @@ import { handleFiles, onFileChosen, onPasteText } from './files.js';
 import { runPreview } from './preview.js';
 import { openEncPick } from './prepare.js';
 import { onConfirm } from './upload.js';
+import { disposeCleaner } from '../cleaner-client.js';
 import * as upSession from './session.js';
 
 export { openUpload } from './files.js';
@@ -25,6 +26,16 @@ export { rewashConfirm } from './rewash.js';
  *  调用方（app.js openChapterEditorLazy）必须接住这个 Promise。 */
 export async function openChapterEditor(b) {
   return (await import('./editor.js')).openChapterEditor(b);
+}
+
+/** 登出 / 换会话：清上传会话 + 终止 Worker + 释放检测缓存（2026-12-03 审计）。
+ *  旧实现只 disposeCleaner()，会话对象（含 bytes 与 preview 全量正文）没清 ——
+ *  Worker 被拒后在途的 runPreview 迟到结果仍会写回 sess.preview（共享设备隐私残留）。 */
+export function disposeUpload() {
+  // 必须 cancel 而不是 clear：clear 只丢会话对象，批量导入循环下一轮 begin() 会重建会话继续跑
+  // （每本都 401、把正文重新读进内存、最后在登录页弹「失败 N 本」）。cancel 是不可逆闩锁。
+  upSession.cancel();
+  disposeCleaner();
 }
 
 /** app.init 调用一次：注入宿主能力 + 绑定上传页事件。重复调用只刷新宿主能力，绝不重复绑事件 */

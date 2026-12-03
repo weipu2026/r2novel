@@ -40,6 +40,10 @@ const files = [];
     }
   }
 })(PUBLIC);
+// 根路径 '/' 与 '/index.html' 是两个**独立缓存键**（SW 的 SHELL 预缓存两份、_headers 分别配头、
+// check.mjs 也按两份覆盖互认）。只核验后者会让「边缘对 '/' 缓存了旧 HTML」漏网，而首访用户
+// 走的正是 '/'。用同一份 index.html 内容做哈希比对。
+files.push({ rel: '/', abs: path.join(PUBLIC, 'index.html') });
 
 const bust = Date.now();
 const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex').slice(0, 16);

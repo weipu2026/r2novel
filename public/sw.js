@@ -9,8 +9,8 @@
  *
  * 离线能用的真正保障来自离线整本下载（IndexedDB），SW 只是「静态壳可缓存」。
  */
-const CACHE = 'r2novel-shell-v15';
-/* 离线壳 = 首屏真正会用到的那批（#149 代码分割后从 29 项收缩到 17 项）。
+const CACHE = 'r2novel-shell-v18';
+/* 离线壳 = 首屏真正会用到的那批（#149 代码分割后从 29 项收缩到 18 项）。
  * 判据不是"文件存在就预缓存"，而是"打开首页会不会用到"—— 预缓存用不到的模块，
  * 等于让首访为"也许永远不会点"的功能付流量。 */
 const SHELL = [
@@ -61,6 +61,9 @@ const LAZY = [
   '/js/upload/rewash.js',
   '/js/upload/payload.js',
   '/js/upload/ctx.js',
+  // 低频治理面板（2026-12-03 从 app.js 拆出）：只有点「⋯ → 检查残留」才用到。
+  // 与 upload/ 同理 —— 第一次联网用过就进 SW 缓存，之后断网照常可用。
+  '/js/panels/diag.js',
 ];
 
 self.addEventListener('install', (event) => {

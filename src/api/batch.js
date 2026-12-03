@@ -9,7 +9,8 @@ import { TAG_MAX, BATCH_BOOKS_MAX } from '../../public/js/shared-const.js';
 import { readJsonBody, json, getWithEtag, tryParseJson, mutateMeta } from '../core/base.js';
 import { KEY_IDX } from '../core/const.js';
 import { openIndex } from '../store/open.js';
-import { isSafeId, safeStr, looksRoot, updateTrash, shardCapExceeded, readIndex, probeIdxRoot, isIdxConflict } from '../store/shard.js';
+import { isSafeId, safeStr, looksRoot, updateTrash, readIndex, probeIdxRoot, IDX_SHARD_CAP, isIdxConflict } from '../store/shard.js';
+import { PRIVATE_CC, idxFingerprint, etagOf, ifNoneMatch, notModified, memoGet, memoSet, l2Get, l2Put } from './idx-cache.js';
 
 /* ---------------- 批量操作 / 标签治理（分片预算核账后裁剪，客户端按 deferred/remaining 续调） ---------------- */
 
@@ -143,7 +144,6 @@ async function apiBatchBooks(req, store) {
   }
   const processedSet = new Set(processed);
   const deferredInBatch = batch.filter((id) => !processedSet.has(id) && !offShelf.has(id));
-  const deferred = deferredInBatch.concat(ids.slice(BATCH_BOOKS_MAX)); // 预算裁掉的 + 超单批上限的尾巴
   // 自愈轮：本批的预算全花在修 root 上了（大库下预扣直接吃光）→ 一本没动，但盘面已修好。
   // 明确告诉客户端「这一批退回不是死局，再发一次」，否则 runBatched 会把整批退回当零进展收手（P2-4）。
   // 「自愈轮」只认**真自愈**（root 深度坏、被确定性重建过）。判据不能是 extra>0 ——
@@ -156,7 +156,15 @@ async function apiBatchBooks(req, store) {
   const idx = rootInfo.handle || (await openIndex(store, openOpts));
   const inShelf = new Set(processed.filter((id) => !!idx.get(id)));
   const targets = processed.filter((id) => inShelf.has(id));
-  const remain = batch.length - deferredInBatch.length; // 本批「该处理」的本数（不含被裁/超限）
+  // 指针错位态（2026-12-03 审计）：root.map 里有这个 id 的片号，但该片内容里没有这本书
+  // （saveOnce 在「无新分片」时 root 先落盘、分片后落盘，后者写失败就留下这个态）。
+  // 廉价路径走的是 partial 模式，刻意不做死指针摘除（看不到全局），idx.get() 在这里返回
+  // undefined —— 若不显式交回，这些 id 既不在 targets、也不在 deferred，被计成「处理失败」
+  // 且前端永不重试（标签/完结状态就此改不动，只能手动「检查残留」全量对账）。
+  // 并入 deferred 让客户端排回队列；重试仍错位时会因「整批零进展」收手，不会空转。
+  const ghostIds = processed.filter((id) => !inShelf.has(id));
+  const deferred = deferredInBatch.concat(ghostIds, ids.slice(BATCH_BOOKS_MAX)); // 预算裁掉的 + 超单批上限的尾巴
+  const remain = batch.length - deferredInBatch.length - ghostIds.length; // 本批「该处理」的本数（不含被裁/超限/错位）
 
   if (action === 'delete') {
     const n = await batchSoftDelete(store, idx, targets);
@@ -228,8 +236,11 @@ async function batchSoftDelete(store, idx, targets) {
     const e = idx.get(id);
     if (e) entries.set(id, e);
   }
-  for (const id of targets) idx.remove(id);
-  await idx.save({ bak: true, replay: 1 }); // 同上：delete 的预算（5+3k）只预扣一次重放（R3）
+  // 先写 trash、再摘索引（2026-12-03 审计）。反过来的顺序（先 idx.save 后 updateTrash）
+  // 一旦 trash 写失败（R2 瞬时故障 / CAS 重放耗尽），书就**同时从书架和回收站消失**：
+  // 索引已落盘摘除，回收站没写，重试同批时 shardNoOf 返回 null 归 offShelf，永久不可见。
+  // 先写 trash：若随后的 idx.save 失败，书仍在架、trash 多一条可清理记录（恢复流程幂等），
+  // 失败落在「用户仍看得见」的一侧；重试同批只是刷新已存在条目的 deletedAt。
   // trash 走 CAS（见 updateTrash）：并发的另一次软删不会把这一批条目吃掉
   let n = 0;
   await updateTrash(store, (t) => {
@@ -251,15 +262,49 @@ async function batchSoftDelete(store, idx, targets) {
     }
     return { dirty: n > 0 };
   });
+  for (const id of targets) idx.remove(id);
+  await idx.save({ bak: true, replay: 1 }); // 同上：delete 的预算（5+3k）只预扣一次重放（R3）
   return n;
 }
 
-/** 全量标签清单（不截断：前端导航栏只显示 top12，治理页需要看到全部） */
-async function apiTagsList(store) {
-  // #145 P3-1：全量读 1+K，K≥50 直接 500（读都读不动）。先探 root。
-  const over = await shardCapExceeded(store);
-  if (over) return json({ error: `书库分片过多（${over} 片），标签清单暂不可用` }, 409);
-  const index = await readIndex(store);
+const tagsResp = (body, etag) =>
+  new Response(body, {
+    status: 200,
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': PRIVATE_CC,
+      ...(etag ? { etag } : {}),
+    },
+  });
+
+/** 全量标签清单（不截断：前端导航栏只显示 top12，治理页需要看到全部）
+ *
+ * 2026-12-03 晚：与 /api/books 共用 idx-cache 的同一套指纹（root etag + 逐片 etag）。
+ * 前端首屏已改成 countTags() 本地派生（千本 ≈ 11ms CPU 不必花），这个端点现在主要服务
+ * 旧客户端（PWA 缓存着老 JS）与标签治理页 —— 命中 + ETag 后它们的开销也降到「读 1 次 root」。
+ * 顺序不能动：熔断判据必须在任何逐片读之前（#145 R11），否则判超限时已经把子请求烧光了。 */
+async function apiTagsList(store, req) {
+  // #145 P3-1：全量读 1+K，K≥50 直接 500（读都读不动）。先探 root（1 次读）。
+  const probe = await probeIdxRoot(store);
+  if (probe.shards > IDX_SHARD_CAP) {
+    return json({ error: `书库分片过多（${probe.shards} 片），标签清单暂不可用` }, 409);
+  }
+
+  const fp = await idxFingerprint(store, probe.raw);
+  const etag = fp ? etagOf(fp) : null; // 标签清单只取决于索引，没有 trashDays 这类 salt
+  if (etag && ifNoneMatch(req, etag)) return notModified(etag);
+
+  const memoBody = memoGet('tags', fp);
+  if (memoBody != null) return tagsResp(memoBody, etag);
+
+  const l2Body = await l2Get('tags', fp);
+  if (l2Body != null) {
+    memoSet('tags', fp, l2Body);
+    return tagsResp(l2Body, etag);
+  }
+
+  // 复用刚探到的那次 root 读（probe.opts 为 undefined 时说明读失败，交给 openIndex 自愈）
+  const index = probe.opts ? await openIndex(store, probe.opts) : await readIndex(store);
   const m = new Map();
   for (const b of index.books || []) {
     for (const t of b.tags || []) m.set(t, (m.get(t) || 0) + 1);
@@ -267,7 +312,11 @@ async function apiTagsList(store) {
   const tags = Array.from(m.entries())
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'zh'))
     .map(([tag, count]) => ({ tag, count }));
-  return json({ tags, total: tags.length });
+
+  const body = JSON.stringify({ tags, total: tags.length });
+  memoSet('tags', fp, body);
+  await l2Put('tags', fp, body);
+  return tagsResp(body, etag);
 }
 
 /**

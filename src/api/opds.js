@@ -141,6 +141,8 @@ async function opdsExport(req, env, store, id) {
 /** GET /opds — OPDS 1.2 目录（?p=N 分页，每页 OPDS_PAGE 条；阅读器按 rel="next" 自动翻页）
  * 千本全量单 feed ≈300KB XML，第三方阅读器解析吃力 → 分页必备。feedUpdated 仍取全库最新时间。 */
 const OPDS_PAGE = 100;
+/** 对外与缓存副本共用的 content-type（命中路径要按同一份重包响应） */
+const OPDS_CT = 'application/atom+xml; profile=opds-catalog; kind=acquisition; charset=utf-8';
 
 async function opdsCatalog(req, env, store) {
   const auth = await opdsAuth(req, env, store);
@@ -154,11 +156,45 @@ async function opdsCatalog(req, env, store) {
   if (looksRoot(probed) && Number(probed.shards) > 40) {
     return json({ error: '书库过大，OPDS 目录已暂停订阅（分片数超限）。请改用网页端阅读。' }, 409);
   }
+  const page = Math.min(10000, Math.max(1, parseInt(new URL(req.url).searchParams.get('p'), 10) || 1));
+
+  // ── 边缘缓存（2026-12-03）────────────────────────────────────────────────
+  // 第三方阅读器会**周期性轮询** /opds，每次都要「1+K 次 R2 读 + 全量 JSON.parse + 拼 XML」
+  // （千本实测 11.4ms，比人手动点还频繁）。以 root 的版本号做缓存键：成员增删必然换键，
+  // 只改书名/标签（分片变、root 不变）时靠 60s TTL 兜住 —— 对订阅目录来说完全够用。
+  // ⚠️ 鉴权在缓存**之前**：缓存里存的是「已通过鉴权的人能看的内容」，每次命中仍要重新验一遍
+  //    cookie，所以这层缓存不构成越权面。
+  // ⚠️ 键是合成的内部 URL，不是 /opds 本身：这样 CF 的边缘 HTTP 缓存不会按公开 URL 命中它
+  //    （那条路径上没有任何鉴权，命中就等于把私人书目公开）。
+  // 缓存不可用（本地测试 / 未部署 caches）时静默跳过，功能不受影响。
+  const cache = globalThis.caches && globalThis.caches.default;
+  const cacheKey =
+    cache && probe && probe.etag
+      ? new Request(`https://opds.internal.invalid/feed?p=${page}&v=${encodeURIComponent(probe.etag)}`)
+      : null;
+  if (cacheKey) {
+    try {
+      const hit = await cache.match(cacheKey);
+      // ⚠️ 不能直接 return hit：缓存副本带的是 max-age=60（不带就存不进去），原样吐给客户端
+      // 等于把私人目录交给浏览器/中间缓存留 60s —— 与本函数的承诺（返回给客户端一律 no-store）
+      // 相反。命中只是省了「读+解析+拼 XML」，响应头必须重新按对外口径给。
+      if (hit) {
+        // ⚠️ 这里必须用模块级 OPDS_CT，不能用函数后面才声明的局部 contentType —— 那是个 TDZ
+        // 陷阱：命中路径在本行求值时局部 const 还没初始化，直接 ReferenceError（缓存一命中就 500）。
+        return new Response(hit.body, {
+          status: hit.status,
+          headers: { 'content-type': OPDS_CT, 'cache-control': 'no-store' },
+        });
+      }
+    } catch {
+      /* 缓存读失败就当没命中 */
+    }
+  }
+
   const index = probe ? await openIndex(store, { rootRaw: probe.text, rootEtag: probe.etag }) : await readIndex(store);
   // #144 P3：两侧口径必须一致 —— 旧写法 b 侧 updatedAt 优先、a 侧却 createdAt 优先，
   // 「a 从未更新、b 更新过」这类组合会排出与时间无关的伪序。降序（新在前）。
   const books = (index.books || []).slice().sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
-  const page = Math.min(10000, Math.max(1, parseInt(new URL(req.url).searchParams.get('p'), 10) || 1));
   const slice = books.slice((page - 1) * OPDS_PAGE, page * OPDS_PAGE);
   const href = (n) => (n <= 1 ? '/opds' : `/opds?p=${n}`);
   const hasNext = page * OPDS_PAGE < books.length;
@@ -196,12 +232,18 @@ ${nav}
 ${slice.map(entry).join('\n')}
 </feed>
 `;
+  if (cacheKey) {
+    // 存进 Cache API 的副本**不带** no-store（带了就不让存），用 max-age 控制陈旧上限；
+    // 返回给客户端的仍是 no-store，避免被中间层按公开 URL 缓存。
+    try {
+      await cache.put(cacheKey, new Response(xml, { headers: { 'content-type': OPDS_CT, 'cache-control': 'max-age=60' } }));
+    } catch {
+      /* 存不进去不影响本次响应 */
+    }
+  }
   return new Response(xml, {
     status: 200,
-    headers: {
-      'content-type': 'application/atom+xml; profile=opds-catalog; kind=acquisition; charset=utf-8',
-      'cache-control': 'no-store',
-    },
+    headers: { 'content-type': OPDS_CT, 'cache-control': 'no-store' },
   });
 }
 

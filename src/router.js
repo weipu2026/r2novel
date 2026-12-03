@@ -89,7 +89,7 @@ async function handleApi(req, env, store, url, p) {
   }
 
   if (p === '/api/books') {
-    if (req.method === 'GET') return apiBooks(store, env);
+    if (req.method === 'GET') return apiBooks(store, env, req);
     if (req.method === 'POST') return apiCreateBook(req, env, store);
     await dropBody(req);
     return json({ error: 'method' }, 405);
@@ -111,7 +111,7 @@ async function handleApi(req, env, store, url, p) {
 
   // 标签治理：GET 全量清单（不截断）/ POST 合并·改名·删除（to 为空即删除）
   if (p === '/api/tags') {
-    if (req.method === 'GET') return apiTagsList(store);
+    if (req.method === 'GET') return apiTagsList(store, req);
     if (req.method === 'POST') return apiTagsMerge(req, store);
     await dropBody(req);
     return json({ error: 'method' }, 405);

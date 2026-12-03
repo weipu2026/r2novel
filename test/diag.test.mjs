@@ -4,7 +4,27 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { memStore, req, call, login } from './_harness.mjs';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+/** 去掉注释行：源码断言只认代码，别被注释里的同名文字骗过 */
+const codeOnly = (src) =>
+  src.split('\n').filter((l) => {
+    const t = l.trim();
+    return t && !t.startsWith('//') && !t.startsWith('*') && !t.startsWith('/*');
+  }).join('\n');
+/** 取函数体（到下一个顶层 function 声明为止） */
+function bodyOf(src, name) {
+  const start = src.indexOf('function ' + name + '(');
+  assert.ok(start > 0, `找不到 ${name}`);
+  const rest = src.slice(start + 10);
+  const m = rest.search(/\n(?:async )?function /);
+  return m >= 0 ? rest.slice(0, m) : rest;
+}
 
 async function makeReadyBook(store, cookie, title, n) {
   const chapters = Array.from({ length: n }, (_, i) => '第' + (i + 1) + '章 章' + (i + 1));
@@ -195,4 +215,52 @@ test('diag：书多导致预算耗尽时返回 incomplete 而非报错', async (
   const d = await diag(store, cookie);
   assert.equal(d.incomplete, true, '预算耗尽应标记 incomplete 而非抛错');
   assert.equal(d.summary.orphanBooks, 45, '无主书条目仍全部列出（未读取的标 unknown）');
+});
+
+/* ---------------- 一键「全部移入回收站」（2026-12-03） ----------------
+ * 面板原来只有逐行按钮：几十本无主书要点几十次、确认几十次。前端因此加了一个整组按钮，
+ * 但**批量语义落在服务端已有的单本软删上**（无主书不在索引里，batch.js 的 action:'delete'
+ * 只处理在架书，给不了这个能力）。所以这里两件事都要钉住：
+ *   ① 行为：连续多次 DELETE 无主书，回收站条目一本不少（trash 是 CAS 追加，最怕互相覆盖）；
+ *   ② 接线：面板确实在循环调 deleteBook，别退回「只渲染按钮不接动作」。
+ */
+test('diag：多本无主书逐本移入回收站，回收站条目一条不少（批量按钮的服务端语义）', async () => {
+  const store = memStore();
+  const cookie = await login(store);
+  const ids = [];
+  for (let i = 0; i < 5; i++) {
+    const r = await call(store, req('/api/books', { method: 'POST', cookie, body: { title: '中断残书' + i, chapters: ['第1章'], wordCount: 10 } }));
+    assert.equal(r.status, 200);
+    ids.push(r.data.id);
+  }
+  let d = await diag(store, cookie);
+  assert.equal(d.summary.orphanBooks, 5, '5 本未上架书都该被识别为无主书');
+
+  // 前端 trashAllBooks 的做法：串行逐本 DELETE
+  for (const id of ids) {
+    const r = await call(store, req(`/api/books/${id}`, { method: 'DELETE', cookie }));
+    assert.equal(r.status, 200, '无主书软删必须成功（不能因为不在索引就 404）');
+  }
+
+  d = await diag(store, cookie);
+  assert.equal(d.summary.orphanBooks, 0, '全部移走后无主书必须清零');
+  const t = await call(store, req('/api/trash', { cookie }));
+  const got = t.data.books.map((b) => b.id).sort();
+  assert.deepEqual(got, ids.slice().sort(), '5 本必须一条不少地进回收站（CAS 追加不得互相覆盖）');
+  assert.ok(t.data.books.every((b) => b.restorable), '进回收站的书都应可恢复');
+});
+
+test('diag 面板接线：无主书分组有整组按钮，且动作真的循环调用 deleteBook', () => {
+  const src = read('public/js/panels/diag.js');
+  const code = codeOnly(src);
+  assert.match(code, /data-diag="trash-all-books"/, '无主书分组必须有「全部移入回收站」按钮');
+  assert.match(code, /obs\.length > 1/, '只有一本时不该多长一个「全部」按钮（逐行按钮已够）');
+  const body = bodyOf(code, 'trashAllBooks');
+  assert.match(body, /api\.deleteBook\(ids\[i\]\)/, '批量动作必须逐本调用软删（无主书不在索引，批量接口覆盖不到）');
+  assert.match(body, /modalGen\(\)/, '必须带世代/关窗判据，用户关掉弹层后要停止后续请求');
+  assert.match(body, /handleAuth\(err\)/, '会话过期必须收敛，不能继续空转');
+  const clickBody = codeOnly(bodyOf(code, 'onDiagBoxClick'));
+  assert.match(clickBody, /trash-all-books/, '按钮必须有对应的动作分支');
+  // 分支必须真的交给整组函数：写成「只移第一本」或「只弹一次确认」都会在这里变红
+  assert.match(clickBody, /trashAllBooks\(ids\)/, '动作分支必须调用整组迁移函数，不能退化成单本');
 });

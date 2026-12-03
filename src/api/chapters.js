@@ -11,7 +11,6 @@ import {
   dropBody,
   json,
   readBodyBytes,
-  readBodyText,
   enc,
   readJsonBody,
   getWithEtag,
@@ -73,13 +72,11 @@ async function apiPutChapters(req, env, store, id) {
   // 解压护栏 36MB：正文 ≤16MB，但 JSON 转义在「纯 ASCII + 高频换行」正文上最坏逐字节翻倍
   //（\n → \\n，16MB → 32MB）+ 键名/结构开销 —— 旧值 24MB 会把这类**合法**批次误拒成 413
   //（2026-10-01 审计复算：16×2=32 > 24，原注释「最坏翻倍也已覆盖」与数学不符）。挡 gzip 炸弹不变。
-  let body;
-  try {
-    body = JSON.parse(await readBodyText(req, 36 * 1024 * 1024));
-  } catch (e) {
-    if (e && (e.message === '解压后超过上限' || e.message === '请求体超过上限')) return json({ error: '请求体过大' }, 413);
-    return json({ error: '无效的请求体' }, 400);
-  }
+  // 走 readJsonBody：它把 `null` / 标量 JSON 一起兜成空对象（2026-12-03 审计）。
+  // 裸 JSON.parse('null') 不抛、返回 null，随后 body.chapters 会抛 TypeError → 500。
+  const parsed = await readJsonBody(req, 36 * 1024 * 1024);
+  if (parsed.err) return json({ error: parsed.err === '请求体过大' ? '请求体过大' : '无效的请求体' }, parsed.status);
+  const body = parsed.body;
   const list = Array.isArray(body.chapters) ? body.chapters : [];
   if (!list.length) return json({ error: '没有章节' }, 400);
   if (list.length > BULK_CHAPTER_BATCH) return json({ error: `单批最多 ${BULK_CHAPTER_BATCH} 章` }, 413);
@@ -728,7 +725,7 @@ async function apiPatchBook(req, store, id) {
   if (!m.ok) return metaFail(m);
   const patch = m.out;
 
-  idx.patch(id, (b) => ({
+  const entry = idx.patch(id, (b) => ({
     ...b,
     title: patch.title !== undefined ? patch.title : b.title,
     author: patch.author !== undefined ? patch.author : b.author,
@@ -741,19 +738,26 @@ async function apiPatchBook(req, store, id) {
     updatedAt: patch.updatedAt,
   }));
   await idx.save({ bak: true });
-  return json({ ok: true });
+  // 回吐**改完之后的索引摘要**（2026-12-03）：客户端原先只拿到 {ok:true}，于是每次改标签/书名
+  // 都得再发一次 GET /api/books 把整份书架重拉一遍（千本时 321KB / 20.8ms）——而这条响应里
+  // 已经有服务端算好的结果，直接给出去就能就地更新。readDone 的「清除」在 JSON 里会整个消失，
+  // 客户端无法与「未改动」区分，故显式发 null（与请求侧 readDone:null 的语义对齐）。
+  return json({ ok: true, book: { ...entry, readDone: entry.readDone === undefined ? null : entry.readDone } });
 }
 
 /** 读一章正文。?v=cleanVer 做缓存击穿，rewash 后立即生效
  * 只放行已发布书：replace/append 期间书处于 creating，旧正文不应被读到（与 bookMeta/export 一致）；
  * 也避免「replace 后旧 key 正文残留、发布抽样未命中」时旧正文顶着新章表长期被读。 */
 async function apiChapter(store, id, key) {
-  // 只读状态副档（~20B）判定可读性：千本规模下每章 GET 省一次全量 meta JSON.parse
-  // （2000 章书 meta≈1MB，在 Free 10ms CPU 上是主要开销）。副档缺失时回落 meta 并补档。
-  const st = await readStatus(store, id);
+  // 状态副档（~20B）只决定**错误码**（404 / 409），不决定正文要不要读 —— 所以两者并发，
+  // 省一整轮 R2 往返（翻页链路上最贵的一项：串行时每章付两次往返）。
+  // 代价：书处于 creating（409）或已删（404）时，会白读一次正文对象。正常 ready 路径
+  // 的读次数与串行版完全一致（副档 1 次 + 正文 1 次），不增加 R2 Class B 消耗。
+  // 注意 readStatus 自身在副档缺失时会回落读 meta 并补档（串行 2 读 + 1 写），
+  // 并发后这段回退也被正文读掩盖，用户感知延迟只取决于较慢的一侧。
+  const [st, t] = await Promise.all([readStatus(store, id), store.getText(KEY.text(id, key))]);
   if (st == null) return json({ error: '章节不存在' }, 404);
   if (st !== 'ready') return json({ error: '书正在更新中，请稍后重试' }, 409);
-  const t = await store.getText(KEY.text(id, key));
   if (t == null) return json({ error: '章节不存在' }, 404);
   // 章节正文可长缓存：URL 已带 ?v=cleanVer 作为失效键（任何编辑/重洗都会 cleanVer+1），
   // 回翻章节/重开书籍零网络请求；cleanVer 变化 → URL 变化 → 缓存天然失效

@@ -24,6 +24,13 @@ export function r2Store(bucket) {
       const o = await bucket.get(key);
       return o ? new Uint8Array(await o.arrayBuffer()) : null;
     },
+    /** 只取版本号不读正文（书架指纹用，2026-12-03）。R2 head 与 get 同价（Class B），省的是
+     *  几百 KB 的流读取与 decode —— 命中路径要逐片校验 etag，不能为拿 etag 把正文拉一遍。
+     *  对象不存在返回 null（与 get 语义一致，调用方按 miss 处理）。 */
+    async headEtag(key) {
+      const o = await bucket.head(key);
+      return o ? o.etag : null;
+    },
     async putText(key, str) {
       await bucket.put(key, str);
     },

@@ -11,7 +11,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { local } from '../public/js/store.js';
+import { local, flushShelfCache } from '../public/js/store.js';
 import { offline } from '../public/js/offline.js';
 
 /** 最小 localStorage 桩（Node 默认没有它）。store.js 是运行时才取 localStorage，
@@ -42,12 +42,17 @@ function withLocalStorage(fn) {
 
 test('P2-4 书架快照超限：必须清掉旧快照（否则网络失败时长期显示过期书架）', () => {
   withLocalStorage(() => {
+    // 2026-12-03 起快照写入改成 300ms 防抖（千本时同步 stringify + setItem 会卡主线程 5–10ms），
+    // 因此「超限」这个判定发生在落盘那一刻，返回 true 只代表**已受理**。判据不变：
+    // 超限时旧快照必须被删掉，宁可没快照也不要给一份错的。
     assert.equal(local.setShelfCache([{ id: 'a', title: '小快照' }]), true);
+    flushShelfCache();
     assert.ok(local.getShelfCache(), '前置：正常大小的快照写得进去');
 
     // 30k 本 × 60 字标题 ≈ 2.4M 字符 > 1,000,000 上限
     const big = Array.from({ length: 30000 }, (_, i) => ({ id: 'b' + i, title: 'x'.repeat(60) }));
-    assert.equal(local.setShelfCache(big), false, '超限要如实返回 false（调用方据此走网络）');
+    local.setShelfCache(big);
+    flushShelfCache();
     assert.equal(local.getShelfCache(), null, '超限时必须清掉旧快照：留着它，网络失败时用户看到的是过期书架');
   });
 });

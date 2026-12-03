@@ -173,6 +173,69 @@ const LS = {
 // 大库「秒开快照」会无声失效（看起来有快照其实没有）。
 const SHELF_CACHE_MAX_CHARS = 1000000;
 let shelfCacheWarned = false;
+
+/* ── 快照写入防抖（2026-12-03）──────────────────────────────────────────────
+ * 每次点星标 / 标记读完 / 返回书架都会 setShelfCache，而它要 `JSON.stringify(books)` 再
+ * `setItem` 一次。千本时这一步是同步的 250KB 序列化 + 落盘（实测 5–10ms 主线程卡顿），
+ * 而这些调用常常连着来（乐观写 → 成功 → 合并 → 重绘）。
+ * 现在改成「攒 300ms 写一次，期间只记最新那份」：
+ *   · 页面隐藏/卸载前**同步补写**（pagehide / visibilitychange），不会丢最后 300ms；
+ *   · 登出（clearAll）**先撤销待写**再清 —— 否则定时器醒来会把前任的书架又写回 localStorage，
+ *     共享设备上是真实的隐私问题。
+ * 快照只是「秒开」用的提速手段，晚 300ms 落盘没有任何可见影响（读它的只有 boot 一次）。 */
+const SHELF_CACHE_DELAY_MS = 300;
+let shelfCachePending = null; // 最新一份待写书架（后到的覆盖先到的）
+let shelfCacheTimer = 0;
+
+/** 真正落盘（原 setShelfCache 主体）。 */
+function writeShelfCache(arr) {
+  try {
+    const payload = JSON.stringify({ books: arr, at: Date.now() });
+    if (payload.length > SHELF_CACHE_MAX_CHARS) {
+      // 超限必须把**旧快照删掉**再返回：只「跳过写入」的话，localStorage 里那份远古快照会一直
+      // 留着，网络失败时（boot / loadShelf 的快照兜底路径）会长期显示过期书架且永不更新。
+      // 宁可不给快照（如实走网络），也不要给一份错的。
+      try {
+        localStorage.removeItem(LS.shelf);
+      } catch {
+        /* 清不掉也不影响下面仍走网络 */
+      }
+      if (!shelfCacheWarned) {
+        shelfCacheWarned = true;
+        console.warn(`书架快照过大（${payload.length} 字符 > ${SHELF_CACHE_MAX_CHARS}），已清除旧快照并跳过本地缓存，本次及后续将走网络加载`);
+      }
+      return false;
+    }
+    localStorage.setItem(LS.shelf, payload);
+    return true;
+  } catch {
+    /* 容量满 / 隐私模式禁用存储：快照只是提速，非关键数据 */
+    return false;
+  }
+}
+
+/** 立刻把待写的快照落盘（页面隐藏 / 卸载前调用；没有待写就什么都不做）。 */
+export function flushShelfCache() {
+  if (shelfCacheTimer) {
+    clearTimeout(shelfCacheTimer);
+    shelfCacheTimer = 0;
+  }
+  const arr = shelfCachePending;
+  shelfCachePending = null;
+  if (arr) writeShelfCache(arr);
+}
+
+/* 兜底：页面随时可能被切走/关掉，攒着的那一份必须补写。
+ * 手机上 pagehide 不保证触发 → 再加 visibilitychange（hidden 时写）。两者都做，重复写无害。 */
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('pagehide', flushShelfCache);
+  window.addEventListener('beforeunload', flushShelfCache);
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') flushShelfCache();
+    });
+  }
+}
 /** 书架进度合并：本地镜像比服务端 index 镜像新时，以本地为准。
  *
  * 为什么需要（真 BUG，2026-12-03 实报「手机看完不变灰 / 看完不前排」）：
@@ -225,42 +288,39 @@ export const local = {
   },
   /** 书架快照（打开提速：先渲染上次的书架，网络刷新后覆盖；仅本地本人数据） */
   getShelfCache() {
-    try {
-      const s = JSON.parse(localStorage.getItem(LS.shelf));
-      if (!s || !Array.isArray(s.books)) return null;
-      // #144 P2-6：残缺条目（旧版本写入/损坏）会让 renderShelf 的 colorOf(b.title) 抛
-      // TypeError —— boot 里快照渲染在 try 外，首屏就此瘫死且零提示。过滤掉缺 id/title
-      // 的条目；全军覆没则宁可不启用快照（走正常网络加载）。
-      s.books = s.books.filter((b) => b && typeof b.id === 'string' && typeof b.title === 'string' && b.title);
-      return s.books.length ? s : null;
-    } catch {
-      return null;
-    }
-  },
-  setShelfCache(books) {
-    try {
-      const payload = JSON.stringify({ books, at: Date.now() });
-      if (payload.length > SHELF_CACHE_MAX_CHARS) {
-        // 超限必须把**旧快照删掉**再返回：只「跳过写入」的话，localStorage 里那份远古快照会一直
-        // 留着，网络失败时（boot / loadShelf 的快照兜底路径）会长期显示过期书架且永不更新。
-        // 宁可不给快照（如实走网络），也不要给一份错的。
-        try {
-          localStorage.removeItem(LS.shelf);
-        } catch {
-          /* 清不掉也不影响下面仍走网络 */
-        }
-        if (!shelfCacheWarned) {
-          shelfCacheWarned = true;
-          console.warn(`书架快照过大（${payload.length} 字符 > ${SHELF_CACHE_MAX_CHARS}），已清除旧快照并跳过本地缓存，本次及后续将走网络加载`);
-        }
-        return false;
+    // 队列里那份比磁盘新 → 直接用内存里的（保持「写完立刻能读到」的语义，2026-12-03 防抖化时
+    // 加的）。少了这一条，任何「setShelfCache 之后马上读」的调用方都会拿到上一版快照 —— 这类
+    // 读写紧邻的用法在 loadShelf 的快照兜底里就存在，属于会静默退化的引用不变式。
+    let s;
+    if (shelfCachePending) {
+      s = { books: shelfCachePending, at: Date.now() };
+    } else {
+      try {
+        s = JSON.parse(localStorage.getItem(LS.shelf));
+      } catch {
+        return null;
       }
-      localStorage.setItem(LS.shelf, payload);
-      return true;
-    } catch {
-      /* 容量满 / 隐私模式禁用存储：快照只是提速，非关键数据 */
-      return false;
     }
+    if (!s || !Array.isArray(s.books)) return null;
+    // #144 P2-6：残缺条目（旧版本写入/损坏）会让 renderShelf 的 colorOf(b.title) 抛
+    // TypeError —— boot 里快照渲染在 try 外，首屏就此瘫死且零提示。过滤掉缺 id/title
+    // 的条目；全军覆没则宁可不启用快照（走正常网络加载）。
+    s.books = s.books.filter((b) => b && typeof b.id === 'string' && typeof b.title === 'string' && b.title);
+    return s.books.length ? s : null;
+  },
+  /** 排入快照写入队列（300ms 合并一次，见上方 SHELF_CACHE_DELAY_MS）。
+   *  返回 true 只表示「已受理」，不代表已经落盘。 */
+  setShelfCache(books) {
+    shelfCachePending = books;
+    if (!shelfCacheTimer) {
+      shelfCacheTimer = setTimeout(() => {
+        shelfCacheTimer = 0;
+        const arr = shelfCachePending;
+        shelfCachePending = null;
+        if (arr) writeShelfCache(arr);
+      }, SHELF_CACHE_DELAY_MS);
+    }
+    return true;
   },
   /** 预设标签快照（上传页 chips：库里实际标签 top N，云端刷新后覆盖） */
   getPresetTags() {
@@ -281,6 +341,12 @@ export const local = {
   /** 登出清理（L18）：书架快照 / 预设标签 / 各书进度镜像都是私人数据，共享设备上不留痕迹。
    *  注意作用域——只清本地镜像，云端真值（进度、meta、正文）照旧，重新登录即拉回。 */
   clearAll() {
+    // 先撤销还没落盘的快照：定时器醒来若把前任会话的书架写回去，登出就等于没登出
+    if (shelfCacheTimer) {
+      clearTimeout(shelfCacheTimer);
+      shelfCacheTimer = 0;
+    }
+    shelfCachePending = null;
     try {
       localStorage.removeItem(LS.pref);
       localStorage.removeItem(LS.shelf);
@@ -320,6 +386,27 @@ export function patchLocalBook(list, id, patch) {
   return backup;
 }
 
+/** 用服务端返回的索引摘要就地覆盖一本书（2026-12-03）。
+ *
+ *  背景：`PATCH /api/books/:id` 以前只回 `{ok:true}`，客户端改完标签/书名只能再发一次
+ *  `GET /api/books` 把整份书架重拉一遍（千本 ≈ 321KB）。现在 PATCH 直接回改完的摘要，
+ *  就地合并即可 —— 省掉一次全量请求，也省掉「重拉期间界面先被旧值画回去」那类滞后。
+ *
+ *  与 patchLocalBook 的差别：那个是**乐观预演**（可能失败，要 backup 回滚），这个是
+ *  **服务端真值落地**（不回滚）。readDone 用 null 表示「已清除」，必须删键而不是赋 null ——
+ *  否则卡片菜单会一直显示「恢复自动判定」而不是「标记已读完」。
+ *
+ *  @returns {boolean} 书不在当前列表里（被筛掉/被并发刷新换了代）→ false，调用方不必重绘
+ */
+export function mergeLocalBook(list, id, entry) {
+  const i = (list || []).findIndex((x) => x && x.id === id);
+  if (i < 0 || !entry) return false;
+  const next = { ...list[i], ...entry };
+  if (entry.readDone === null) delete next.readDone;
+  list[i] = next;
+  return true;
+}
+
 /** 乐观移除：把一本书从内存书架里摘掉，返回**可按原位放回**的快照。
  *
  *  与 patchLocalBook 同一类问题（2026-11-03 全站审计）：删除成功后调 `loadShelf()`，
@@ -344,6 +431,29 @@ export function restoreLocalBook(list, snap) {
   return true;
 }
 
+/** 批量选择集对账：把已不在当前筛选范围内的 id 从选择集移除，返回移除个数。
+ *
+ *  **这个纯函数直接决定「会不会误删看不见的书」**（2026-12-03 审计）：筛选变化后不剪选，
+ *  用户换关键词/标签再点「删除」，会连带删掉那些已经不在视野里的书。旧实现内联在
+ *  app.js 的 renderShelf 里，是「会删用户数据却零运行时覆盖」的高危盲区 —— 抽出来是为了
+ *  能在单测里真正执行，而不是只对着源码写正则。
+ *
+ *  @param {Set<string>} selected 就地修改
+ *  @param {Set<string>} liveIds  当前可见（filteredBooks）的 id 集合
+ *  @returns {number} 被移除的本数
+ */
+export function pruneSelection(selected, liveIds) {
+  if (!(selected instanceof Set) || !(liveIds instanceof Set)) return 0;
+  let n = 0;
+  for (const id of Array.from(selected)) {
+    if (!liveIds.has(id)) {
+      selected.delete(id);
+      n++;
+    }
+  }
+  return n;
+}
+
 /** 作者计数（书架「作者」筛选行用，2026-12-03）：按本数降序，同数按名字拼音序。
  *  @param {object[]} list  书目（书架内存态）
  *  @param {number} limit   只取前 N 位（0/负数 = 不限）
@@ -364,6 +474,20 @@ export function countAuthors(list, limit = 12, keep = '') {
     if (keep && !out.some(([a]) => a === keep)) out.unshift([keep, m.get(keep) || 0]);
   }
   return out;
+}
+
+/* 标签计数（2026-12-03）：书架「预设标签 chips」与「标签管理」都只要这份东西，
+ *  而它本来就在 books 每条索引摘要的 tags 字段里 —— 旧实现为此发一次 /api/tags，
+ *  服务端要全量解析索引（千本 ≈ 11ms CPU，与刚拉过的书架 GET 完全重复）。
+ *  排序与 apiTagsList 严格一致（次数降序、同次数按拼音），否则「热门标签」顺序会两边不同。 */
+export function countTags(list, limit = 0) {
+  const m = new Map();
+  for (const b of list || []) {
+    for (const t of (b && b.tags) || []) if (t) m.set(t, (m.get(t) || 0) + 1);
+  }
+  let out = Array.from(m.entries()).sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0], 'zh'));
+  if (limit > 0) out = out.slice(0, limit);
+  return out.map(([tag, count]) => ({ tag, count }));
 }
 
 export function fmtWords(n) {

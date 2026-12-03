@@ -14,6 +14,9 @@
  *   · 被禁用的控件不派发 click/input/change（浏览器语义）—— 「按钮没被禁用住」这类缺陷
  *     能靠行为级断言（服务端调用次数）抓住，前提就是这条。
  *   · 事件派发同步返回、不等 handler 的 promise（浏览器语义），测试才好「在请求在飞时介入」。
+ *   · 选择器支持 `tag` / `#id` / `.class` / `[attr]` / `[attr="v"]` 及其组合，另有 `closest()`；
+ *     `data-*` 属性会**反射进 `dataset`**（事件委托读 `btn.dataset.diag` 全靠这条）。
+ *     未支持的语法（子代、伪类）显式抛错，不静默返回 false。
  *
  * 用法：installDom() → 建 modalBox → 每步用 setModalHTML 模拟 openModal → flush() 推进异步。
  */
@@ -71,16 +74,32 @@ export class El {
     // el.disabled 变 true（存在即 true）。桩里两者独立 → 「经 attr 禁用后事件照发」的假绿。
     if (k === 'disabled') this._disabled = true;
     this.attributes[k] = String(v);
+    // 浏览器语义：data-* 属性反射进 dataset（连字符转驼峰）。事件委托里 `btn.dataset.diag`
+    // 全靠这条 —— 不补就是「源码里有 data-diag、桩里读出来是 undefined」的静默假绿。
+    if (k.startsWith('data-')) {
+      this.dataset[k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = String(v);
+    }
   }
   removeAttribute(k) {
     delete this.attributes[k];
     if (k === 'disabled') this._disabled = false;
+    if (k.startsWith('data-')) delete this.dataset[k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())];
   }
   getAttribute(k) { return this.attributes[k]; }
   appendChild(n) { n.parentNode = this; this.childNodes.push(n); return n; }
   append(...ns) { ns.forEach((n) => this.appendChild(n)); }
   remove() { if (this.parentNode) this.parentNode.childNodes = this.parentNode.childNodes.filter((x) => x !== this); }
   addEventListener(t, f) { (this._listeners[t] = this._listeners[t] || []).push(f); }
+
+  /** 浏览器语义：从自己开始沿父链找第一个匹配（事件委托的 `e.target.closest('[data-x]')` 靠它） */
+  closest(sel) {
+    let n = this;
+    while (n && n.nodeType === 1) {
+      if (matchesSimple(n, sel)) return n;
+      n = n.parentNode;
+    }
+    return null;
+  }
 
   /** 浏览器语义：被禁用的控件不派发这些事件；派发同步返回（不等 async handler 的 promise） */
   dispatch(t, ev = {}) {
@@ -130,13 +149,27 @@ function collect(root, sel, out) {
  *  于是 `querySelector('h3')` 恒为 null —— 又一个只会在特定断言上现形的桩失真。 */
 export function matchesSimple(el, selRaw) {
   for (const sel of String(selRaw).split(',')) {
-    const sel2 = sel.trim();
+    let sel2 = sel.trim();
     if (!sel2) continue;
+    // 属性选择器 `[data-x]` / `[data-x="v"]`（2026-12-03：残留面板的事件委托靠它取动作名）。
+    // 先把属性部分摘出来判，剩下的 tag/#id/.class 仍走原解析，两种写法可任意组合。
+    let ok = true;
+    const attrs = sel2.match(/\[[^\]]*\]/g) || [];
+    for (const a of attrs) {
+      const am = /^\[([\w-]+)(?:=(?:"([^"]*)"|'([^']*)'|([^"'\]]+)))?\]$/.exec(a);
+      if (!am) throw new Error(`_dom-stub: 尚不支持的属性选择器「${a}」`);
+      const want = am[2] !== undefined ? am[2] : am[3] !== undefined ? am[3] : am[4];
+      const got = el.getAttribute(am[1]);
+      if (want === undefined ? got === undefined : got !== want) { ok = false; break; }
+    }
+    if (!ok) continue;
+    sel2 = sel2.replace(/\[[^\]]*\]/g, '').trim();
+    if (!sel2) return true; // 纯属性选择器
     const m = /^([a-zA-Z][\w]*)?(?:#([\w-]+))?((?:\.[\w-]+)*)$/.exec(sel2);
     // #144 P3：桩不认识的选择器必须 fail-fast —— 静默 false 会让 querySelector 恒 null、
-    // 断言静默假绿（ceApplyLock 事故同根）。遇到属性/子代/伪类等未支持语法显式抛错，
+    // 断言静默假绿（ceApplyLock 事故同根）。遇到子代/伪类等未支持语法显式抛错，
     // 提示扩展桩或改用受支持语法，而不是让测试假装通过。
-    if (!m) throw new Error(`_dom-stub: 尚不支持的选择器「${sel2}」——请扩展桩或改用 tag/#id/.class 语法`);
+    if (!m) throw new Error(`_dom-stub: 尚不支持的选择器「${sel2}」——请扩展桩或改用 tag/#id/.class/[attr] 语法`);
     const [, tag, id, classes] = m;
     if (tag && el.tagName !== tag.toUpperCase()) continue;
     if (id && el._id !== id) continue;

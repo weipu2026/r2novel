@@ -93,10 +93,16 @@ test('「全部」总重置：必须清掉 author，且判定条件里也要算�
   assert.match(body, /ui\.author = '';/, '「全部」没有清 author → 筛选取消不掉');
 });
 
-test('loadShelf：作者失效时自动清除筛选（书删光/作者改名）', () => {
-  const body = bodyOf(app, 'loadShelf');
-  assert.match(body, /if \(ui\.author && !books\.some\(\(b\) => \(b\.author \|\| ''\)\.trim\(\) === ui\.author\)\) ui\.author = '';/,
+test('作者失效时自动清除筛选（书删光/作者改名）—— 两条写路径共用同一处校正', () => {
+  // 原本这段内联在 loadShelf 里；2026-12-03 起 PATCH 会回吐索引摘要、客户端不再重拉整份书架，
+  // 校正就下沉成 reconcileFilters()，由 loadShelf 与「就地合并」两条路径共用。
+  // 只钉 loadShelf 会漏掉新路径：改完标签后标签云里点旧标签 → 永远「筛出 0 本」。
+  const fix = bodyOf(app, 'reconcileFilters');
+  assert.match(fix, /if \(ui\.author && !books\.some\(\(b\) => \(b\.author \|\| ''\)\.trim\(\) === ui\.author\)\) ui\.author = '';/,
     '残留的 ui.author 会让书架永远「筛选出 0 本」且找不到原因');
+  for (const fn of ['loadShelf', 'safePatch']) {
+    assert.match(bodyOf(app, fn), /reconcileFilters\(\)/, `${fn} 没有调用 reconcileFilters —— 筛选项会失效残留`);
+  }
 });
 
 test('renderShelf：筛选计数与作者行都要跟进', () => {

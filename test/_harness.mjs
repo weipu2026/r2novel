@@ -40,6 +40,14 @@ export function memStore() {
       if (v === undefined) return null;
       return v instanceof Uint8Array ? v : new TextEncoder().encode(String(v));
     },
+    /** 只取 etag 不读正文（书架指纹用）：算法与 getTextWithEtag 完全一致（sha1(utf8)），
+     *  否则「head 判不变、get 拿到的却变了」这类失真会静默漏过。 */
+    async headEtag(k) {
+      const v = m.get(k);
+      if (v === undefined) return null;
+      const text = typeof v === 'string' ? v : new TextDecoder().decode(v);
+      return createHash('sha1').update(Buffer.from(text, 'utf8')).digest('hex');
+    },
     async putText(k, s) {
       m.set(k, s);
     },
@@ -78,7 +86,12 @@ export function memStore() {
       const bytes = typeof v === 'string' ? new TextEncoder().encode(v) : v;
       return new Response(bytes).body; // ReadableStream，模拟 R2 object.body
     },
-    async list(prefix = '') {
+    async list(prefix = '', maxPages = 0, startCursor = '') {
+      // 签名必须与生产 worker.js / dev-server.mjs 完全一致（2026-12-03 审计）：
+      // check.mjs 的门禁只比原语名不比形参，旧桩少两个参数也能过，依赖分页的 API 在测试里
+      // 跑不到真实语义。本桩不做真正分页（测试数据量小），但参数个数必须对齐。
+      void maxPages;
+      void startCursor;
       const out = [];
       for (const [k, v] of m) {
         if (k.startsWith(prefix)) out.push({ key: k, size: typeof v === 'string' ? v.length : v.byteLength });
@@ -208,12 +221,13 @@ export async function writeIdxBooks(store, books) {
 /** 子请求计数器：包一层 store，统计 get/put/list 次数。
  * Cloudflare 单请求 50 子请求硬顶是结构性约束，只有**数**才能证明「开销与书库规模无关」。 */
 export function countStore(base) {
-  const c = { get: 0, put: 0, list: 0 };
+  const c = { get: 0, put: 0, list: 0, head: 0 };
   return {
     ...base,
     getText: (k) => { c.get++; return base.getText(k); },
     putText: (k, v) => { c.put++; return base.putText(k, v); },
     list: (p, m, cur) => { c.list++; return base.list(p, m, cur); },
+    headEtag: (k) => { c.head++; return base.headEtag(k); },
     _count: c,
   };
 }

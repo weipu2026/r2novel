@@ -344,6 +344,28 @@ export function restoreLocalBook(list, snap) {
   return true;
 }
 
+/** 作者计数（书架「作者」筛选行用，2026-12-03）：按本数降序，同数按名字拼音序。
+ *  @param {object[]} list  书目（书架内存态）
+ *  @param {number} limit   只取前 N 位（0/负数 = 不限）
+ *  @param {string} keep    当前选中的作者：若被截断挤出前 N，补到队首
+ *                          （否则「正在筛」的那个 chip 从行里消失，用户看不到也取消不了）
+ *  @returns {[string, number][]}
+ *  空作者（'' / 全空白）不计入 —— 没填作者的书不该在筛选行里出现一个空 chip。 */
+export function countAuthors(list, limit = 12, keep = '') {
+  const m = new Map();
+  for (const b of list || []) {
+    const a = b && typeof b.author === 'string' ? b.author.trim() : '';
+    if (!a) continue;
+    m.set(a, (m.get(a) || 0) + 1);
+  }
+  let out = Array.from(m.entries()).sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0], 'zh'));
+  if (limit > 0 && out.length > limit) {
+    out = out.slice(0, limit);
+    if (keep && !out.some(([a]) => a === keep)) out.unshift([keep, m.get(keep) || 0]);
+  }
+  return out;
+}
+
 export function fmtWords(n) {
   if (!n) return '0 字';
   return n >= 10000 ? (n / 10000).toFixed(n >= 100000 ? 0 : 1) + ' 万字' : n + ' 字';

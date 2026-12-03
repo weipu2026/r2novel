@@ -1,5 +1,5 @@
 /* app.js — 登录 / 书架（分类·批量·标签·诊断）/ 回收站 / 阅读入口；上传域见 upload/ */
-import { api, local, fmtWords, patchLocalBook, dropLocalBook, restoreLocalBook, ApiError, mergeProg } from './store.js';
+import { api, local, fmtWords, patchLocalBook, dropLocalBook, restoreLocalBook, ApiError, mergeProg, countAuthors } from './store.js';
 import { BATCH_BOOKS_MAX, TRASH_DAYS, READ_DONE_RATIO, TAG_MAX } from './shared-const.js';
 import { offline } from './offline.js';
 import { bindBusy, bindToast, busy, busyDone, toast } from './ui.js';
@@ -188,7 +188,7 @@ let books = []; // 全量在架书（服务端已含 pinned/prog 镜像）
 // #144 P2-7：回收站保留期以服务端生效值为准（apiBooks/apiTrashList 随响应带 trashDays，
 // env.TRASH_DAYS 可覆盖默认值）——徽章「剩 N 天」与删除确认文案不再硬编码默认 15。
 let trashDays = TRASH_DAYS;
-let ui = { sort: 'recent', q: '', tag: '', finished: '', readState: '', star: false, page: 1, tagsMore: false };
+let ui = { sort: 'recent', q: '', tag: '', author: '', finished: '', readState: '', star: false, page: 1, tagsMore: false };
 
 export function init() {
   ['login', 'shelf', 'upload', 'trash'].forEach((v) => {
@@ -216,6 +216,7 @@ export function init() {
   els.searchInput = $('#searchInput');
   els.sortSel = $('#sortSel');
   els.tagCloud = $('#tagCloud');
+  els.authorCloud = $('#authorCloud');
   els.readFilter = $('#readFilter');
   els.filterNote = $('#filterNote');
   els.loadMoreBtn = $('#loadMoreBtn');
@@ -551,7 +552,7 @@ async function finishLogout() {
   tagCache = null;
   // 筛选/搜索态一并重置：只清持久层的话，重登后书架仍按上一会话的筛选渲染 ——
   // 星标筛选残留会让新书架显示「没有匹配的书」，用户误以为书丢了（2026-10-01 审计实锤）
-  ui = { sort: 'recent', q: '', tag: '', finished: '', readState: '', star: false, page: 1, tagsMore: false };
+  ui = { sort: 'recent', q: '', tag: '', author: '', finished: '', readState: '', star: false, page: 1, tagsMore: false };
   els.searchInput.value = '';
   // 排序下拉框是**静态 DOM**，不在任何会被重建的容器里 —— 不同步复位的话，ui.sort 已回
   // 'recent' 而下拉框仍显示「字数」，此后任何筛选操作都按 recent 排、与显示永久矛盾
@@ -651,6 +652,9 @@ async function loadShelf(data) {
   local.setShelfCache(books);
   // 校正可能失效的筛选项
   if (ui.tag && !books.some((b) => (b.tags || []).includes(ui.tag))) ui.tag = '';
+  // 作者同理：书被删光 / 作者在「编辑信息」里被改名后，残留的 ui.author 会让书架永远筛出 0 本，
+  // 用户看到「筛选出 0 本」却找不到是谁在筛（筛选行里那个 chip 已经不在列表里了）。
+  if (ui.author && !books.some((b) => (b.author || '').trim() === ui.author)) ui.author = '';
   // L5：页码不做无条件重置——翻到第 3 页点个星标也会触发 loadShelf，重置会把用户拽回第 1 页。
   // 只做越界收敛（renderGrid 按当前列表长度夹住）；筛选**条件**变化时才回第 1 页（各入口已设）。
   renderShelf();
@@ -674,11 +678,34 @@ function filteredBooks() {
     if (terms.length) list = list.filter((b) => matchTerms(b, terms));
   }
   if (ui.tag) list = list.filter((b) => (b.tags || []).includes(ui.tag));
+  // 作者筛选（2026-12-03）：精确匹配而非 includes —— 作者是「人」，不是关键词，
+  // 「李四」不该命中「李四光」。搜索框那条走的是模糊匹配，两者语义不同，各司其职。
+  if (ui.author) list = list.filter((b) => (b.author || '').trim() === ui.author);
   if (ui.finished === 'done') list = list.filter((b) => b.finished);
   if (ui.finished === 'ongoing') list = list.filter((b) => !b.finished);
   if (ui.readState) list = list.filter((b) => readState(b) === ui.readState);
   if (ui.star) list = list.filter((b) => !!b.star);
   return list;
+}
+
+/** 从某本书直达「该作者的全部作品」（卡片操作单，2026-12-03）。
+ *  ★ 必须清掉其余筛选维度：留着标签/关键词时交集常常只剩 1 本甚至 0 本，用户会以为
+ *  「这个作者只有这一本」——而他要的恰恰是「还有哪些同类作品」。
+ *  筛选状态写在顶部作者行里，所以顺手滚回顶部，否则用户看不到自己在筛谁。 */
+function filterByAuthor(author) {
+  const a = (author || '').trim();
+  if (!a) return;
+  ui.q = '';
+  ui.tag = '';
+  ui.finished = '';
+  ui.readState = '';
+  ui.star = false;
+  ui.author = a;
+  ui.page = 1;
+  ui.tagsMore = false;
+  if (els.searchInput) els.searchInput.value = '';
+  renderShelf();
+  if (typeof window !== 'undefined' && window.scrollTo) window.scrollTo(0, 0);
 }
 
 /** 默认「最近」排序键：最后阅读时间 ∨ 创建时间 —— 没读过的书退回按新书排，避免全 0 退化成上传顺序 */
@@ -742,8 +769,9 @@ function renderShelf() {
   }
 
   const list = sortedBooks(filteredBooks());
-  els.filterNote.textContent = ui.q || ui.tag || ui.finished || ui.readState || ui.star ? `筛选出 ${list.length} 本` : '';
+  els.filterNote.textContent = ui.q || ui.tag || ui.author || ui.finished || ui.readState || ui.star ? `筛选出 ${list.length} 本` : '';
   renderReadFilter();
+  renderAuthorCloud();
   renderTagCloud();
   renderGrid(list);
 }
@@ -833,14 +861,15 @@ function renderReadFilter() {
     return b;
   };
   box.appendChild(
-    mk('全部', !ui.readState && !ui.tag && !ui.finished && !ui.star && !ui.q, () => {
+    mk('全部', !ui.readState && !ui.tag && !ui.author && !ui.finished && !ui.star && !ui.q, () => {
       ui.readState = '';
       ui.tag = '';
+      ui.author = '';
       ui.finished = '';
       ui.star = false;
       ui.q = '';
       ui.tagsMore = false; // 标签云一并收起（「全部」= 回到最初的浏览状态）
-      els.searchInput.value = ''; // 搜索框一并清空（「全部」= 五维总重置）
+      els.searchInput.value = ''; // 搜索框一并清空（「全部」= 六维总重置）
       ui.page = 1;
       renderShelf();
     })
@@ -854,6 +883,45 @@ function renderReadFilter() {
   box.appendChild(one('未读', 'unread', c.unread));
   box.appendChild(one('在读', 'reading', c.reading));
   box.appendChild(one('已读完', 'done', c.done));
+}
+
+/** 作者计数（2026-12-03）：给作者筛选行用，按本数降序。
+ *  只取前 12 位；当前选中的作者若被挤到 12 名之外，补到队首 —— 否则「筛选中」的那个 chip
+ *  从行里消失，用户既看不到自己在筛谁，也没有入口取消（与标签云同款策略）。
+ *  作者更多时仍可通过搜索框或卡片菜单「只看该作者」直达。纯逻辑见 store.countAuthors。 */
+function authorCounts() {
+  return countAuthors(books, 12, ui.author);
+}
+
+/** 作者筛选行：作者是比标签更上层的分类，独占一行放在阅读状态行与标签云之间。
+ *  ★ 只有一个作者时整行不渲染 —— 筛选退化成「永远只有一种结果」，白占一行还挤掉了标签云。
+ *  交互与标签一致：单选、再点取消、带本数；「全部」总重置（renderReadFilter）会一并清掉。 */
+function renderAuthorCloud() {
+  const box = els.authorCloud;
+  if (!box) return;
+  box.innerHTML = '';
+  const list = authorCounts();
+  // 只有一个作者且**没在筛**时不渲染（筛了等于没筛，白占一行）。
+  // 但正在筛时必须渲染：卡片菜单「只看该作者」在单作者书架上也点得到，行不出现的话
+  // 用户既看不到自己在筛谁，也没有取消入口（只剩阅读状态行的「全部」）。
+  if (list.length < 2 && !ui.author) return;
+  // 前缀标签用自己的类，不复用 .tagcloud-sep：那个类在小屏被改成「隐形整行断行器」
+  // （flex-basis:100%; visibility:hidden），拿来当标签会直接看不见。
+  box.appendChild(docEle('span', 'cloud-label', '作者'));
+  for (const [name, n] of list) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = `${name} ${n}`;
+    b.classList.toggle('on', ui.author === name);
+    b.title = ui.author === name ? '取消作者筛选' : `只看「${name}」的书`;
+    b.setAttribute('aria-pressed', ui.author === name ? 'true' : 'false');
+    b.addEventListener('click', () => {
+      ui.author = ui.author === name ? '' : name;
+      ui.page = 1;
+      renderShelf();
+    });
+    box.appendChild(b);
+  }
 }
 
 /** 分类导航栏：星标（独立维度）+ 状态频道（完结/连载中）+ 全部标签 chips。
@@ -1235,6 +1303,8 @@ function openSheet(b, anchor) {
     ...(marked ? [{ text: '恢复自动判定', act: async () => { await markReadDone(b, null); } }] : []),
     { text: isPin ? '取消置顶' : '置顶到书架顶部', act: async () => { await safePatch(b.id, { pinned: !isPin }); } },
     { text: b.star ? '取消星标' : '标为星标', act: async () => { await safePatch(b.id, { star: !b.star }); } },
+    // 没填作者的书不显示这一项（点了会筛出一本，等于没功能，还让人以为作者字段坏了）
+    ...(b.author ? [{ text: `只看该作者（${b.author}）`, act: () => filterByAuthor(b.author) }] : []),
     { text: '编辑信息（书名/作者/标签/备注）', act: () => openEditModal(b) },
     { text: '编辑章节（标题/正文/增删章）', act: () => openChapterEditorLazy(b) },
     { text: '导出清洗后的 txt', act: () => exportBook(b) },

@@ -623,6 +623,11 @@ li.pv-add .pv-btn { width: 100%; text-align: center; color: var(--accent); borde
 }
 .tagcloud button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
 .tagcloud-sep { color: var(--muted); font-size: var(--fz-xs); align-self: center; }
+/* 作者筛选行的前缀标签（2026-12-03）：**不能**复用 .tagcloud-sep —— 那个类在小屏被改成
+   「隐形整行断行器」（flex-basis:100%; visibility:hidden），当文字标签用会直接看不见。 */
+.tagcloud .cloud-label { color: var(--muted); font-size: var(--fz-xs); align-self: center; margin-right: 2px; }
+/* 空筛选行不占高度：作者行在「只有一个作者」时整行不渲染，空 div 仍会吃掉 8px 外边距 */
+.tagcloud:empty { display: none; }
 /* 「更多 N ▾」/「收起 ▴」：虚线边框 + 主色字，与实心 chip 区分开 ——
    它不是筛选条件，是展开器（aria-expanded 由 renderTagCloud 维护）。 */
 .tagcloud button.tag-more { border-style: dashed; color: var(--accent); }

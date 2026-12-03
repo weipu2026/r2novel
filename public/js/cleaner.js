@@ -362,7 +362,6 @@ const DZ_LETTER_MIN = 3; // ⑤ 含字母 token 数下限（②b：整行主体�
  * 正常正文列表里的符号基本离不开 , . ; : ! ? - ( )；而水印的符号是从整段 ASCII
  * 标点里随机抽的，+ % # ^ & * = | \ < > @ $ 这类几乎不会出现在自然文本里。 */
 const DZ_TEXT_PUNCT = new Set([',', '.', ';', ':', '!', '?', "'", '"', '(', ')', '[', ']', '-', '_']);
-const DZ_TRAIL_RE = /[　-〿一-鿿＀-￯‐-‧'"「」『』“”](?: {0,2}[!-~]{1,2}(?: {1,2}[!-~]{1,2}){2,})$/;
 function dzShape(t) {
   let s = '';
   for (const ch of t) s += /[A-Za-z]/.test(ch) ? 'A' : /[0-9]/.test(ch) ? '9' : 'P';
@@ -431,18 +430,104 @@ function isDzRun(s) {
   if (!long && ts.length <= 4 && bare >= 1 && alnum >= 1 && shapes.size >= 2) return true;
   return false;
 }
-/** 剥离段尾粘连的水印：锚定「水印首 token 紧跟在 CJK/标点/引号之后」，
- *  锚字符本身保留（它是正文的一部分）。 */
-function stripDzTrail(l) {
-  const m = l.match(DZ_TRAIL_RE);
-  if (!m) return l;
-  let keep = 1; // 至少保留锚字符（正文的一部分）
-  const run = m[0].slice(1).replace(/^ {0,2}/, '');
-  // 引号被并进首 token（…。"1 S-… 的 " 紧贴水印首字符）时把它留下：
-  // 它是对话的收尾引号，不是水印（水印本身不含引号开头的 2 字符 token 也说得通，
-  // 但丢引号是实打实的正文损伤，宁多保一个字符）。
-  if (/^["'][!-~]$/.test(run.slice(0, 2))) keep = 2;
-  return isDzRun(run) ? l.slice(0, l.length - (m[0].length - keep)) : l;
+/* ── 通用噪声判据（2026-12-03，七次实报后新增）───────────────────────────────
+ * 用户第七次实报的残留：`[]& e, Q; \! e$ @5 ^6 |7 I) m; K`。首 token `[]&` 是 3 字符，
+ * 而 v5 入口正则把 token 长度写死 ≤2（`^[!-~]{1,2}(?: {1,2}[!-~]{1,2}){3,}$`）→
+ * 整行从**第一个字符**就失配，后面 10 个完全标准的 token 连参与判断的机会都没有。
+ * 这不是「判据偏保守」，是**结构性失配**：只要水印长出一个 3 字符 token、一段无空格
+ * 长串，或者出现在段首/句中，旧判据（只认「整行」与「段尾」两个位置）就整片绕过。
+ *
+ * 前六轮一直在给「水印长什么样」补条件，而水印是随机编码产物、特征逐批漂移 →
+ * 每加一条必要条件就是一个漏点（v1~v4 的返工记录见上）。这里加一条**与形状无关**的
+ * 总判据，并联在旧判据旁边（不替换：旧判据能覆盖 3~8 字符的极短样本，见下）：
+ *   自然文本里**必然**有一段像样的字母（He / said / https / iPhone / Rowling），
+ *   而乱码每 1~2 个字符就在 小写·大写·数字·符号 之间换一次类。
+ * 只量两个数（空格既不计长度也不计切换）：
+ *   L = 最长连续字母串      S = 相邻字符类别切换率
+ *   L ≤ 2                 → 没有词形，判噪声
+ *   S ≥ 0.6 且字母 ≥ 3    → 换类太频繁，判噪声
+ *                          （兜住 `abc 8 U. x; …` 这种前缀 3 个小写字母的变体：
+ *                           L=3 过不了第一支，但 S=0.8）
+ * 长度下界 10 个非空格字符：挡住单词、缩写、算式 `1 + 2 = 3`、化学式 `N2 O2 H2 O`、
+ * 短列表 `A1 B2 C3 D4`（8 字符）、`1 2 3 4 5 6 7`（7 字符）。
+ * ⚠️ 已知取舍（用户 2026-12-03 明确「误伤可以接受」）：纯英文歌词/诗歌、代码片段、
+ *    十连字符以上的分隔线、超长数字串会被当噪声删掉；单词与短数字串不受影响。
+ * 实测：七次实报的全部水印 + 上述 4 种位置变体全部命中，11 个对照组零误删。 */
+const NOISE_MIN_LEN = 10; // 非空格字符数下界
+const NOISE_MAX_LETTER_RUN = 2; // 超过 2 个连续字母就说明「有词形」，不是乱码
+const NOISE_SWITCH_MIN = 0.6; // 类别切换率门槛
+const NOISE_LETTER_MIN = 3; // 走切换率那一支时至少要有点字母
+const ASCII_RUN_RE = /[!-~]+(?:[ \t]+[!-~]+)*/g; // 行内 ASCII 段（空格只允许夹在 ASCII 之间）
+const CJK_OR_FWPUNCT = /[\u3000-\u303F\u4E00-\u9FFF\uFF00-\uFFEF\u2010-\u2027\u2030-\u205E]/;
+
+function charKind(ch) {
+  if (ch >= 'a' && ch <= 'z') return 'l';
+  if (ch >= 'A' && ch <= 'Z') return 'u';
+  if (ch >= '0' && ch <= '9') return 'd';
+  return 'p';
+}
+/** 只量「不像人话」的两个指标；空格既不算长度也不算切换。 */
+function noiseScore(s) {
+  const body = s.replace(/[ \t]/g, '');
+  let maxLetterRun = 0;
+  let cur = 0;
+  let switches = 0;
+  let letters = 0;
+  let prev = '';
+  for (const ch of body) {
+    const k = charKind(ch);
+    if (k === 'l' || k === 'u') {
+      letters++;
+      cur++;
+      if (cur > maxLetterRun) maxLetterRun = cur;
+    } else cur = 0;
+    if (prev && k !== prev) switches++;
+    prev = k;
+  }
+  return { n: body.length, maxLetterRun, sw: body.length > 1 ? switches / (body.length - 1) : 0, letters };
+}
+function isNoiseRun(s) {
+  const st = noiseScore(s);
+  if (st.n < NOISE_MIN_LEN) return false;
+  if (st.maxLetterRun <= NOISE_MAX_LETTER_RUN) return true;
+  // 第二支（换类太频繁）要排掉「标点高度同质」的自然列表：`I, II, III, IV, V` 的切换率
+  // 也有 0.73（每个 token 之间换一次 u↔p），但全篇只有逗号一种标点 —— 自然列表的标点
+  // 是重复的，乱码的标点是随机抽的。只有一种标点时不走这一支。
+  // （0 种标点不算「同质」：`aB3xkQ9mPzL7` 全靠大小写/数字交替，正是要拦的对象。）
+  const puncts = new Set();
+  for (const ch of s) if (DZ_NONALNUM_RE.test(ch) && ch !== ' ' && ch !== '\t') puncts.add(ch);
+  if (puncts.size === 1) return false;
+  return st.sw >= NOISE_SWITCH_MIN && st.letters >= NOISE_LETTER_MIN;
+}
+
+/** 删除一行里所有噪声段；整行都是噪声时返回 null（调用方直接丢弃）。
+ *  位置无关：段首 / 句中 / 段尾 / 整行同一套逻辑 —— 旧实现只有「整行」与「段尾」两个
+ *  特例，七次实报里 4 种变体正是死在「水印在前 / 夹在句中 / 锚是字母」上。
+ *  旧形状判据 isDzRun 仍保留，但只在**整行或行尾**生效，前六轮已验证的行为一字不变
+ *  （它覆盖 `; z2 M`、`RL K 97 > K` 这类 6~8 字符的极短样本，长度下界够不着）。 */
+function stripNoiseSegments(line) {
+  if (!line) return line;
+  let hit = false;
+  const out = line.replace(ASCII_RUN_RE, (m, off, whole) => {
+    const atTail = /^[ \t]*$/.test(whole.slice(off + m.length));
+    const legacy = atTail && isDzRun(m);
+    if (!legacy && !isNoiseRun(m)) return m;
+    // 紧贴在中文后面的对话收尾标点属于正文，不能跟着水印一起删：
+    //   …那个项目。"1 S-…   → 留 `"`      （锚是句号，引号被并进首 token）
+    //   …怎么说?"3 a$ …      → 留 `?"`     （锚是「说」，问号+引号都在噪声段里）
+    // 只认引号/问号/叹号这一族；`。- Y, f…` 里的 `-` 不算（它是水印的列表横线）。
+    const lead = off > 0 && CJK_OR_FWPUNCT.test(whole[off - 1]) ? (m.match(/^["'?!]+/) || [''])[0] : '';
+    const rest = m.slice(lead.length);
+    // 去掉前导标点后就不像噪声了 → 整段原样保留（宁漏不误删）
+    if (rest === '' || (!isNoiseRun(rest) && !(atTail && isDzRun(rest)))) return m;
+    hit = true;
+    return lead;
+  });
+  if (!hit) return line;
+  let s = out.replace(/[ \t]{2,}/g, ' ').trim();
+  // 删掉夹在两句中文之间残留的那一个空格（只在确实删过东西时收，避免顺手改动原文排版）
+  s = s.replace(/([\u3000-\u303F\u4E00-\u9FFF\uFF00-\uFFEF]) +(?=[\u3000-\u303F\u4E00-\u9FFF\uFF00-\uFFEF])/g, '$1');
+  return s === '' ? null : s;
 }
 
 export function cleanText(raw, opts = {}) {
@@ -467,13 +552,15 @@ export function cleanText(raw, opts = {}) {
 
   if (o.stripSite) {
     lines = lines
-      // Discuz 水印常粘在段落末尾（引号/CJK 之后），先剥尾巴再走整行过滤。
-      // ⚠️ 整行水印必须先让给下面的 filter：水印自带 ASCII 引号（x' / G" / b"）时，
-      // DZ_TRAIL_RE 会把引号当正文收尾锚，只剥后半截、前半截残留（12-02 二次实报）。
-      .map((l) => (l && !isDzRun(l) ? stripDzTrail(l) : l))
+      // 噪声段（Discuz 水印）：按「中文岛」切段逐段判噪，位置无关。
+      // 整行皆噪 → 返回 null → 下一行直接丢弃；段内命中 → 只删那一段、两侧中文原样保留。
+      // ⚠️ 这一步必须**在**下面的整行过滤之前：整行水印被段判据吃掉后行已变空，
+      // 若让它先过 filter 的空行分支（`if (!l) return true`）就会留下一个空行。
+      .map(stripNoiseSegments)
+      .filter((l) => l !== null)
       .filter((l) => {
         if (!l) return true;
-        if (isDzRun(l)) return false; // Discuz 水印独立行
+        if (isDzRun(l)) return false; // 双保险：形状判据仍拦整行（段判据已覆盖，不变更行为）
         if (/^本帖最后由.{0,40}?编辑$/.test(l)) return false; // Discuz 编辑标记行
       // URL 行：**只删「整行就是一个网址」**（可带书站前缀的括注）。
       // 旧判据是「行内出现 www./http:// 就删整行」，无长度与结构护栏 → 正文里任何提到网址的

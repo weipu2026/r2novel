@@ -38,7 +38,7 @@ public/
   css/style.css (1,188) 设计令牌化完毕（--accent 等），断点两套：移动 / ≥900px 桌面
 scripts/dev-server.mjs  本地 :8088，自动读 .dev.vars；R2NOVEL_DATA=<不含斜杠的相对名> 换数据目录
 scripts/verify-deploy.mjs 部署后核验：拉生产静态文件与仓库哈希比对（CI 最后一步自动跑）
-test/                   575 项单测（47 文件；index-shards.test.mjs = 分片专项；_dom-stub.mjs = 前端 UI 模块的零依赖 DOM 桩）；.ui-tests/（gitignored）多套 Playwright 回归
+test/                   598 项单测（49 文件；index-shards.test.mjs = 分片专项；_dom-stub.mjs = 前端 UI 模块的零依赖 DOM 桩）；.ui-tests/（gitignored）多套 Playwright 回归
 数据布局（R2）: meta/idx/{root,s<N>}.json(+.bak) 书架索引 v2 分片 + meta/<id>.json + meta/sec/st/<id> + text/<id>/<key>.txt
                 + raw/<id>.txt + progress/<id>.json + meta/trash.json + meta/index.json(v1 冻结快照)
 ```
@@ -100,6 +100,19 @@ test/                   575 项单测（47 文件；index-shards.test.mjs = 分�
   `star`/`pinned`/`readDone` 属纯本地可判定字段，写成功后不必再拉整份 `/api/books`
 - 入口若要先取网络数据才开界面（编辑信息 / 编辑章节），先出表单或骨架再回填；迟到回填必须
   过弹层世代号，且不得覆盖用户已经改过的输入
+- 书架筛选共 6 维（关键词 / 标签 / **作者** / 完结 / 阅读状态 / 星标）。新增维度必须同步**四处**：
+  `filteredBooks()`、`renderReadFilter()` 的「全部」判定+清空、`loadShelf()` 的失效校正、
+  `renderShelf()` 的「筛选出 N 本」。漏掉任意一处 = 筛了取消不掉 / 筛出 0 本找不到原因。
+  作者维度是**精确匹配**（`b.author.trim() === ui.author`），搜索框那条才是模糊匹配
+
+**清洗器噪声判据（cleaner.js，2026-12-03）**
+- 水印判据**不得再假设 token 长度、分隔符个数或出现位置**。七次实报的返工全都源于此：
+  `{1,2}` 的长度上限让一个 3 字符 token（`[]&`）把整行判据废掉；只认「整行 / 段尾」两个
+  位置则漏掉段首、句中、锚是字母三种。现判据是「可读性打分」——最长连续字母串 ≤2 或
+  类别切换率 ≥0.6，长度下界 10，且**按中文岛切段**做到位置无关。`test/noise-seg.test.mjs`
+  用 9 条用例钉住（含 17 个「一个字都不能少」的对照组）
+- 删段时必须保留紧贴中文的对话收尾标点（`。"` / `?"`），否则引号会跟着水印一起消失
+- 判据只在 ASCII 段上生效；纯中文正文逐字节不变
 
 **上传链路（upload/，2026-09-13 拆分后）**
 - 上传会话冻结三件套：`session.isBusy()` 拦换文件/粘贴/拖入（handleFiles 拒绝时必须复位
@@ -177,7 +190,7 @@ npm run check          # 门禁一次跑完五段，任一有问题即 CHECK_FAI
 #      必须完全相同（任一端漏实现一个原语，症状是测试静默失真、零覆盖）
 #   ⑤ SW SHELL 双向比对（SHELL_OK）：public/ 全部静态资源必须在 SHELL 预缓存清单里
 #      （SW MISSING），SHELL 条目必须真实存在（SW UNKNOWN）——手写清单漂移在此被拦
-npm test               # 575 项单测（含 index-shards 分片专项、cleaner 清洗、editor-ui 章节编辑器 DOM 桩回归）
+npm test               # 598 项单测（含 index-shards 分片专项、cleaner 清洗（含水印可读性判据）、editor-ui 章节编辑器 DOM 桩回归）
 # UI 回归（每套独立数据目录、串行跑）：一条命令 `.ui-tests/run-full-regression.sh`
 #   （启服 + 冒烟 + 21 套 UI 同一进程树；⚠️ 沙箱守卫会拦「一次删 >50 文件」，`data-*` 上千文件必撞
 #    → 需 CODEBUDDY_SAFE_DELETE_ENABLED=0。该变量写在脚本**内部 export 无效**（守卫在工具层看

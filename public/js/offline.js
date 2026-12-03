@@ -96,6 +96,10 @@ export const offline = {
       os.delete(bookId);
     });
   },
+  /** 删除单章缓存：服务端 404（章节已删）时调用，避免反复命中旧正文 */
+  async delChapter(bookId, chKey) {
+    await inTx('chapters', 'readwrite', (os) => os.delete([bookId, chKey]));
+  },
   /** 缓存某章（若该书已被离线化） */
   async cacheChapterIfDownloaded(bookId, chKey, text) {
     const b = await this.getBook(bookId);

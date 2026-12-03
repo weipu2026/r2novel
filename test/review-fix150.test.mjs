@@ -173,6 +173,7 @@ test('P2-3 purgeOnce：正文清单列不出来时不许当「没有章节」（
   const id = 'x1';
   const trashBody = JSON.stringify({ books: [{ id, title: 't', deletedAt: 1 }] });
   await store.putText(KEY.TRASH, trashBody);
+  await store.putText(ROOT, JSON.stringify({ v: 2, shards: 0, map: {} })); // 纯回收站条目：合法空索引
   await store.putText(KEY.text(id, '1'), '正文');
   const broken = {
     ...store,
@@ -190,6 +191,7 @@ test('P2-3 purgeOnce：本窗删完但还有没列到的章节时，remaining �
   const store = memStore();
   const id = 'x2';
   await store.putText(KEY.TRASH, JSON.stringify({ books: [{ id, title: 't', deletedAt: 1 }] }));
+  await store.putText(ROOT, JSON.stringify({ v: 2, shards: 0, map: {} })); // 合法空索引，避免自愈链抢戏
   // 恰好一窗（PURGE_BATCH 条）且 list 报 truncated：left 为空但游标非空 → done=false
   const objs = Array.from({ length: PURGE_BATCH }, (_, i) => ({ key: KEY.text(id, String(i + 1)), size: 4 }));
   const paged = { ...store, list: async () => ({ objects: objs, truncated: true, pages: 1, cursor: 'c1' }) };

@@ -160,7 +160,7 @@ test('R2 插章正文 putText 抛错 → 409 且章表/字数回退、无正文�
   assert.equal(listed.objects.length, 3, '不得留下无主正文（孤儿清扫只扫登记的 key，这里干净删条目就够了）');
 });
 
-test('R3-a 摘除写前并发 purge 删光摘条目 → 409 且索引回滚（vanished 分流）', async () => {
+test('R3-a 摘除写前并发 purge：在架守卫优先，恢复留下的是可读书而不是幽灵', async () => {
   const store = memStore();
   const cookie = await login(store);
   const { id } = await makeReadyBook(store, cookie, '竞态删光甲', 2);
@@ -169,23 +169,23 @@ test('R3-a 摘除写前并发 purge 删光摘条目 → 409 且索引回滚（va
 
   const unhook = hookRestoreStrip(store, id, async () => {
     // restore 的摘除写落盘前一刻，另一台设备的彻底删除跑完整个流程（CAS 标记 → 删批 →
-    // 删 raw/meta/progress/st → 摘条目）。2 章书一轮删完，续调防御性收敛。
+    // 删 raw/meta/progress/st → 摘条目）。第二轮起 purgeOnce 先做严格在架守卫：
+    // restore 已把书 upsert 回索引时，purge 只摘掉垃圾条目，绝不再删正文/meta。
     let pr = await purgeOnce(store, cookie, id);
     let guard = 0;
     while (!pr.data.done && guard++ < 20) pr = await purgeOnce(store, cookie, id);
-    assert.equal(pr.data.done, true, 'purge 应删光摘条目');
+    assert.equal(pr.data.done, true, 'purge 应完成（在架时只摘条目）');
   });
   try {
     const r = await restore(store, cookie, id);
-    assert.equal(r.status, 409, 'purge 摘条目后重放 → vanished raced：upsert 的副本是幽灵（正文已删，点开 404）');
-    assert.match(r.data.error, /正在被彻底删除/);
+    assert.equal(r.status, 200, '正文/meta 仍在 → 恢复成功，不得把可读书回滚成幽灵');
   } finally {
     unhook();
   }
   const idx = await readIdxBooks(store);
-  assert.ok(!idx.some((b) => b.id === id), 'raced 后必须回滚索引里的 upsert 副本');
+  assert.ok(idx.some((b) => b.id === id), '恢复后的书应仍在架');
   assert.equal(JSON.parse(store._map.get(KEY.TRASH)).books.length, 0, 'purge 已摘条目');
-  assert.equal(await store.getText(KEY.book(id)), null, 'purge 已删 meta（readBook 分流：本体没了才判回滚）');
+  assert.ok(await store.getText(KEY.book(id)), 'meta 必须保留（在架守卫不允许删）');
 });
 
 test('R3-b 摘除写前并发恢复成功 → 外层 200，不得回滚合法条目', async () => {
@@ -338,7 +338,7 @@ test('B-R2 apiInsertChapter：正文落盘失败 → 补偿 mutateMeta（tries=2
   const tail = body.slice(putAt);
   assert.match(tail, /try \{[\s\S]{0,200}await mutateMeta\(/, '失败路径要补偿摘除');
   assert.match(tail, /const i = chIndex\(meta, key\);\s*\n\s*if \(i < 0\) return \{ dirty: false \};/, '已被并发删掉 → 不补偿（守卫）');
-  assert.match(tail, /meta\.wordCount = Math\.max\(0, \(Number\(meta\.wordCount\) \|\| 0\) - w\);/, '字数回退');
+  assert.match(tail, /const baseWc = Number\(meta\.wordCount\);\s*\n\s*meta\.wordCount = Math\.max\(0, \(Number\.isFinite\(baseWc\) \? Math\.max\(0, Math\.floor\(baseWc\)\) : 0\) - w\);/, '字数回退');
   assert.match(tail, /\},\s*\n\s*null,\s*\n\s*2 \/\/ 失败路径的尽力补偿/, 'tries=2：罕见失败不放大开销');
 });
 

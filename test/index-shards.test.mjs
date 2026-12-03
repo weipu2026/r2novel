@@ -182,7 +182,7 @@ test('自愈：root 坏→bak 兜底；root+bak 双坏→由分片重建；分�
   assert.deepEqual(JSON.parse(store._map.get(shard(0) + '.bak')).books, goodBooks, '片 bak 应完好');
 });
 
-test('自愈极限：分片+片bak 双坏 → 该片书退出书架但 meta 保全，且后续写拒绝覆盖空片', async () => {
+test('自愈极限：分片+片bak 双坏 → 书架 503 不伪装空库，meta 保全，且后续写拒绝覆盖空片', async () => {
   const store = memStore();
   const cookie = await login(store);
   await seedV1(store, [mkBook(1), mkBook(2)]);
@@ -192,8 +192,10 @@ test('自愈极限：分片+片bak 双坏 → 该片书退出书架但 meta 保�
   await store._map.set(shard(0) + '.bak', '{broken too');
 
   const r = await call(store, req('/api/books', { cookie }));
-  assert.equal(r.status, 200);
-  assert.equal(r.data.books.length, 0, '唯一分片深度损坏 → 书架为空（不 500，让用户能看到问题）');
+  // 2026-12-03 第二轮：分片与片 bak 双坏时索引不完整，**不能**回 200 空书架
+  // （否则前端会拿合法空数组覆盖本地快照，紧接着发布还会把空片固化）。明确 503。
+  assert.equal(r.status, 503);
+  assert.equal(r.data.books, undefined, '不得返回一个好像「书库是空的」的 books 数组');
   assert.ok(store._map.has(KEY.book('b0001')), 'meta 本体必须保全');
 
   // 该书进度镜像 PUT：书不在架 → ok:true 且不写任何分片（绝不把空片固化）
@@ -405,8 +407,9 @@ test('迁移写序（root 最后提交）+ 半途中断可续传；片文件缺�
   await s3._map.set(ROOT, JSON.stringify({ v: 2, shards: 2, map: { b0001: 0 } }));
   await s3._map.set(shard(0), '{broken');
   const r3 = await call(s3, req('/api/books', { cookie: c3 }));
-  assert.equal(r3.status, 200);
-  assert.equal(r3.data.books.length, 0, '分片对象存在（哪怕坏）→ 交自愈链，不重迁');
+  // 分片对象存在（哪怕坏）→ 交自愈链；第二轮起「读不全」必须是 503，不能伪装成空书架
+  assert.equal(r3.status, 503);
+  assert.equal(r3.data.books, undefined, '分片存在但双坏时不得返回空 books 数组');
 
   // ③ 片文件缺失（≠损坏）：没有可丢的内容 → 允许重建写入，全库不再永久卡死
   const s4 = memStore();
@@ -415,7 +418,8 @@ test('迁移写序（root 最后提交）+ 半途中断可续传；片文件缺�
   s4._map.delete('meta/index.json'); // 连 v1 快照也没有 → 无从续传
   await s4._map.set(ROOT, JSON.stringify({ v: 2, shards: 2, map: {} }));
   await mkReady(s4, c4, '缺失片后新增'); // 内部断言 publish=200：片与片 bak 都不存在＝没有可丢的内容
-  assert.equal((await call(s4, req('/api/books', { cookie: c4 }))).data.books.length, 1);
+  // 写成功后另一片仍缺失 → 书架必须 503（不能把「只读到一片」包装成 1 本的合法空书架）
+  assert.equal((await call(s4, req('/api/books', { cookie: c4 }))).status, 503);
 });
 
 test('diag：索引分片与 v1 留档不进「无主书」清单', async () => {

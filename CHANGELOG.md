@@ -1,6 +1,77 @@
 # 变更说明
 
-> 本文件从 2026-12-03 起维护，一节对应一次已上线发布。上一版基线：`23f3cbf`。
+> 本文件从 2026-12-03 起维护，一节对应一次发布；待发布/工作区会明确标注。当前发布基线：`d8166a4`（`ccf7170` 之后的文档提交）。
+
+---
+
+## 2026-12-03 · 索引/回收站/容量第二轮审计修复
+
+| 项 | 内容 |
+|---|---|
+| 状态 | 本次发布提交，随 `main` 推送由 GitHub Actions 部署 |
+| 规模 | 37 个已跟踪文件 + 2 个新增测试文件（精确行数见 `git diff --stat`；新增测试在本次提交纳入） |
+| 测试 | 690 项 / 57 文件，690/690 通过（本机用 Git Bash 提供 `deploy-precheck` 所需的 `bash`） |
+| 门禁 | 111 files / 25 交叉层 / 26 模块 / 10 存储原语 / SHELL 全绿 |
+| 新增回归 | `post-review-2026-12-03`（10 项，第一轮）+ `post-review-2026-12-03b`（4 项，第二轮） |
+| 部署 | GitHub Actions `deploy.yml`，push `main` 自动执行 |
+
+一句话：**把「读不到当没有」「半写当完整」两类索引事故收口；补上高号孤儿片、旧 304、41 片容量、回收站损坏等第二轮审计漏洞，并把复现固化为回归测试。**
+
+---
+
+### 一、P0：索引数据完整性
+
+- **分片缺失/双坏不再伪装空书架**：`loadIdxShard` 保留 `missing/broken` 语义；全量 `openIndex` 标记 `incomplete`，`GET /api/books` 返回 503；`saveOnce` 对缺失的已声明分片拒写，避免下一次发布把老片覆盖成空片。
+- **root 与分片半写可回滚**：既有片路径 root CAS 成功后分片失败时，用写前 root 快照按新 etag 回滚；root.bak 也改为主 root CAS 成功后再写，失败方不动 bak；`repairRootFromDisk` 只以盘上实际读得出的分片重建，0 片时拒绝写空 root。
+- **彻底删除在架守卫**：`purgeOnce` 改用 `indexHasStrict`，移除「1 小时内不检查」；root 损坏、片缺失、map 命中但片内无书都按未知处理，不清理；已软删/恢复后 `idx.save` 失败会标记 `blocked`，交给全量核验。
+- **发布不再半上架**：`apiPublish` 的 `idx.save` 失败会回滚 root，老书不消失、新书不留下指针；发布前容量预检拒绝第 41 片。
+
+### 二、P1：回收站、草稿与前端缓存
+
+- **trash JSON 语法损坏 fail-closed**：`parseTrash` 仅把「合法 JSON 但结构不对」归一为空表；语法损坏抛 `TRASH_CORRUPT`，上传/发布/删除/清空/列表全部 503，原文不覆盖。
+- **append 回滚缺 pending 不再标 ready**：无 `meta.pending` 的 append rollback 返回 409，章表不截断；有 pending 但 batch 不匹配仍只恢复 ready，不误截。
+- **已软删 creating 草稿的 `/raw` 404**：`apiRawGet` 补 `inTrash`，已删草稿不再能读原件。
+- **残留清理保护无主草稿**：`apiPurgeOrphans` 未命中 `live` 的 id 先按预算读 meta，有 meta 一律保护；预算不足 deferred。
+- **分片 `.bak` 写序**：主片 CAS 成功后才写 `.bak`；新片把首份内容作 bak 基线，失败方不覆盖 bak。
+- **前端 4xx 不回退离线**：`fetchChaptersAll`、`reader.openBook`、`loadChapter` 对 401/404/409 不再读 IndexedDB 旧正文；删除书/批量删除清离线缓存；新增 `offline.delChapter`。
+- **就地编辑可安全重试**：插入/删除/改章的索引/进度同步失败降级为可重试；删除正文失败登记 `meta.orphans` 并返回 ok；PATCH 正文改为旧 ETag 条件写，避免并发正文/meta 顺序错位。
+- **`idx.save` 的 `skipped` 不再被忽略**：发布/回滚命中 skipped 返回 409，不谎报成功。
+
+### 三、P2/P3：容量、自愈与脏数据
+
+- **容量口径统一**：`IDX_SHARD_CAP=40`、`IDX_SHARD_MAX=250`；迁移/建书/发布/恢复/批量接口超限 409；末片满时 upsert 不再拆出第 41 片。
+- **索引自愈**：root 缺失/形状损坏/`shards:0` 但盘上有片/盘上有更高号片/v1Bak 半迁移/清单截断，分别走迁移、重建或明确失败；`rebuildIdxRoot` 按「最大片号+1」判上限，null 条目不 500。
+- **指纹与 304**：`idxFingerprint` 加入盘上最大片号；高号孤儿片存在时不再按旧 root 指纹命中 304；`/api/books` 与 `/api/tags` 都不会缓存不完整布局。
+- **数值与字段防御**：`wordCount`/`cleanVer`/进度 `ch`/时间戳/tags/OPDS 计数全部夹取有限数或类型；`safeStr` 保留书名/章节标题里的 `/` 与 `\`。
+- **进度与鉴权**：`apiProgressPut` 写前校验 root/meta/trash；`apiProgressGet` 对已删/不在架有进度返回 404；无 `CF-Connecting-IP` 时 `clientIp` 不再信任可伪造 XFF；爆破与 trash 重试耗尽后走最后一次 CAS，不无条件覆盖。
+- **前端细节**：回收站「保留 15 天」跟随 env；章节缓存只有 URL 真带 `?v` 时才发一年 immutable；空分片直通拼接不再产生尾逗号。
+
+### 四、第二轮新增发现（本轮补齐）
+
+- root 合法但盘上出现更高号孤儿片时，全量读只读 `0..root.shards-1`，高号片里的书永远不出现；现在全量打开先 list 探测并由分片重建。
+- 同一场景旧 ETag 会命中 304，缓存把孤儿片永久遮住；指纹加入 diskMax，且 diskMax ≥ root.shards 时直接放弃缓存。
+- `root.shards:0` + 盘上已有 `s0` 时，single/append 不读盘上首片，可能覆盖老书；现在 single/ids 也先自愈。
+- `rebuildIdxRoot` 只数片数不数最大片号，单个高号片可导致一次自愈读上千片；现在按最大片号+1 拒绝。
+- 分片里的 null 条目会被 `spliceTexts` 原样拼进 `/api/books`；现在标脏并退回解析路径。
+- `repairRootFromDisk` 在 0 片时可能写空 root；现在直接返回 false，交给下一次 openIndex 自愈。
+
+### 五、验证
+
+- `npm run check`：`SYNTAX_OK · 111 files` / `CROSS_LAYER_OK · 25` / `MODULE_OK · 26` / `STORE_API_OK · 10 原语` / `SHELL_OK`。
+- `npm test`：690/690 通过；`deploy-precheck` 的 bash 用例用本机 Git Bash 跑通。
+- 索引事故复现：缺片书架/发布 503、s0 不被重建；trash 损坏写路径 503 且原文不变；append 无 pending rollback 409；purge 在架守卫保留书与 meta；发布分片失败 root 回滚；高号孤儿片/旧 304 两本书都可见。
+- `git diff --check` 通过。
+
+### 六、升级与回滚
+
+- 升级：直接部署，无数据迁移、无索引重写；容量上限只影响此后的新增。
+- 回滚：按本次发布 commit revert，或部署上一版 `d8166a4`；前端 SW 会随内容哈希换版，无需手动清缓存。
+
+### 七、已知边界（有意保留）
+
+- `apiBookMeta` 的同源 GET 仍会惰性清理 `orphans`，`apiTrashList` 仍会惰性推进回收站清理；这是既有语义，现有测试依赖。
+- `apiPatchChapter` 是 meta CAS + 正文旧 ETag 条件写，没有跨对象事务；极端并发 PATCH 仍可能让其中一个返回 409，客户端重试收敛。
+- 免费版 10ms CPU 的建议规模仍按千本级留余量；40 片/1 万本是索引硬上限，不等于性能舒适区。
 
 ---
 

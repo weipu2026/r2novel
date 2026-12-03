@@ -67,7 +67,7 @@ test('合并：纯函数 —— 不修改传入的书架对象', () => {
 
 test('接线：书架拿服务端数据时必须过 withLocalProg（否则读完变灰会被覆盖回去）', () => {
   const src = read('public/js/app.js');
-  assert.match(src, /books\s*=\s*\(data\.books \|\| \[\]\)\.map\(withLocalProg\)/,
+  assert.match(src, /books\s*=\s*data\.books\.map\(withLocalProg\)/,
     'loadShelf 的赋值点漏了 mergeProg：服务端镜像滞后时会把已读完翻回在读');
   assert.match(src, /function withLocalProg\(b\)\s*\{\s*return mergeProg\(b, local\.getProg\(b\.id\)\);/,
     'withLocalProg 必须把本地镜像喂给 mergeProg');

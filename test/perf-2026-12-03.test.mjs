@@ -66,7 +66,7 @@ test('章节读取：副档与正文必须并发发出（串行会多付一轮 R
   assert.ok(peak() >= 2, `应观察到副档与正文同时在途，实际峰值 ${peak()}（=1 说明又退回串行）`);
 });
 
-test('章节读取：并发后正常路径 R2 读次数不变（副档 1 + 正文 1）', async () => {
+test('章节读取：并发后正常路径 R2 读次数（副档 1 + 正文 1 + 在架守卫 1）', async () => {
   const base = memStore();
   const cookie = await login(base);
   const { id, keys } = await makeReadyBook(base, cookie, '读次数', 2);
@@ -76,7 +76,9 @@ test('章节读取：并发后正常路径 R2 读次数不变（副档 1 + 正�
   const r = await call(cs, req(`/api/books/${id}/chapters/${keys[1]}`, { cookie }));
   assert.equal(r.status, 200, JSON.stringify(r.data));
   assert.equal(r.data, '第' + keys[1] + '章正文', '正文内容必须原样返回');
-  assert.equal(cs._count.get - before, 2, `正常 ready 路径应恰好 2 次 getText，实际 ${cs._count.get - before}`);
+  // 2026-12-03 复查 P2：软删后 meta/副档仍是 ready，必须再读一次 root.map 判在架，
+  // 否则知道 id 的人仍可从直链读已删除的书。root 只读 map、不加载分片。
+  assert.equal(cs._count.get - before, 3, `正常 ready 路径应恰好 3 次 getText（副档/正文/在架），实际 ${cs._count.get - before}`);
 });
 
 test('章节读取：creating 态即使正文可读也必须 409 且不回吐正文', async () => {

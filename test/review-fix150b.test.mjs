@@ -160,7 +160,7 @@ test('P3-7 replace 在 CAS 失败前不得删掉旧章表仍在引用的正文�
 
 /* ---------------- P3-8 进度镜像先判在架 ---------------- */
 
-test('P3-8 书不在架时进度写入不得退化成全量读索引', async () => {
+test('P3-8 书不在架时进度写入 404，且不得退化成全量读索引', async () => {
   const base = memStore();
   const cookie = await login(base);
   await writeIdxShards(base, [[meta('b0006')], [meta('b0007')]]);
@@ -173,9 +173,10 @@ test('P3-8 书不在架时进度写入不得退化成全量读索引', async () 
     },
   };
   const r = await call(store, req('/api/progress/n_ghost', { method: 'PUT', cookie, body: { ch: 1, ratio: 0.2 } }));
-  assert.equal(r.status, 200);
+  // 2026-12-03 第二轮：不存在（或已软删）的书不得静默写进度，否则要么制造幽灵进度、
+  // 要么把已删书的进度复活。明确 404，且仍然不读任何分片。
+  assert.equal(r.status, 404);
   assert.equal(reads.length, 0, '不在架的书不该读任何分片（旧实现单书模式找不到就回落全量 = 1+K），实际读了 ' + reads.join(','));
-  assert.equal(r.data.updatedAt > 0, true, '进度真值仍要落盘并回传 updatedAt（客户端 OCC 基线）');
 });
 
 test('P3-8b 书在架时进度写入仍只读 1 次 root（判在架那次读必须透传给 openIndex）', async () => {
@@ -235,7 +236,10 @@ test('P3-10 请求体是 JSON null 时给 400/401，不是 500', async () => {
   assert.equal(loginNull.status, 401, '免鉴权入口更不能因一个 null 吐 500');
   // 注：/api/books 的 400 其实是 normalizeBookInput 兜的，测不到 readJsonBody 这一层。
   // 进度接口是直接读 body.ch 的 —— null 不兜成空对象就是 TypeError → 500。
-  const prog = await call(store, req('/api/progress/n_nullbody', { method: 'PUT', cookie, body: null }));
+  // 注意：不存在的书现在会在写进度前 404（第二轮 P2），所以这里额外建一本真书，
+  // 既验证「null 不 500」也验证「合法书仍能写 0 进度」。
+  const { id: pid } = await makeReadyBook(store, cookie, '空 body 进度书', 1);
+  const prog = await call(store, req(`/api/progress/${pid}`, { method: 'PUT', cookie, body: null }));
   assert.equal(prog.status, 200, 'JSON null 走进度接口应兜成空对象（ch=0），不得 500');
 });
 

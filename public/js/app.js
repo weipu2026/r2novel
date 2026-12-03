@@ -194,6 +194,10 @@ let books = []; // 全量在架书（服务端已含 pinned/prog 镜像）
 // #144 P2-7：回收站保留期以服务端生效值为准（apiBooks/apiTrashList 随响应带 trashDays，
 // env.TRASH_DAYS 可覆盖默认值）——徽章「剩 N 天」与删除确认文案不再硬编码默认 15。
 let trashDays = TRASH_DAYS;
+function applyTrashDaysText() {
+  const el = typeof document !== 'undefined' ? document.getElementById('trashDaysText') : null;
+  if (el) el.textContent = String(trashDays);
+}
 let ui = { sort: 'recent', q: '', tag: '', author: '', finished: '', readState: '', star: false, page: 1, tagsMore: false };
 
 export function init() {
@@ -686,12 +690,17 @@ async function loadShelf(data) {
     data = await api.books();
   }
   if (Number(data.trashDays) > 0) trashDays = Number(data.trashDays);
+  applyTrashDaysText();
   // 等待期间又发起了新的 loadShelf（连点品牌/操作后立即刷新等）：本次响应已过期，
   // 丢弃——否则旧数据会把刚 PATCH 的星标/置顶「点了又没了」，刷新才恢复
   if (seq !== shelfSeq) return;
+  // 2026-12-03 复查 P2：不把「缺 books 的 200」当成空库——否则任何坏响应都会清空界面
+  // 并覆盖本地快照（旧实现的 (data.books || []) 正是这条放大路径）。抛出后由调用方
+  // 保留旧书架 / 进错误态。
+  if (!Array.isArray(data.books)) throw new ApiError(500, '书架数据异常，请刷新重试');
   // 合并本地进度镜像再入库：服务端 index 的 prog 只在换章/读完翻转时写，章内滚动不写。
   // 不合并的话，onNavBack 里刚用 syncLocalProg 刷出来的「已读完」会被这次响应整个盖回去。
-  books = (data.books || []).map(withLocalProg);
+  books = data.books.map(withLocalProg);
   tagCache = null; // books 已更新 → 标签计数缓存失效，下次 renderShelf 重算
   local.setShelfCache(books);
   reconcileFilters();
@@ -1375,6 +1384,8 @@ function openSheet(b, anchor) {
           }
           try {
             await api.deleteBook(b.id);
+            // 删除成功必须撤销本地整本离线副本：否则回收站/已删除的书仍能从 IndexedDB 打开并导出。
+            offline.delBook(b.id).catch(() => {});
             // 筛选条件若因这本书删掉而失效，与 loadShelf 同款校正：admin 残留的 ui.tag/ui.author
             // 会让书架显示「没有匹配的书」，而筛选行里那个 chip 已经不在列表上了。
             // 走共用函数而不是就地复制一份 —— 将来加筛选维度（关键词/阅读状态/星标）才不用改两处。
@@ -1861,6 +1872,9 @@ async function batchRun(action, payload, confirmText) {
   } finally {
     busyDone();
   }
+  // 批量删除成功后清掉这些书的整本离线缓存；失败项即使仍在架，重新打开时也会按需重建，
+  // 不会把「已删正文」留在本地（与单本删除同一收尾）。
+  if (action === 'delete') await Promise.all(ids.map((id) => offline.delBook(id).catch(() => {})));
   exitBatchMode(false); // #144 P3：不重渲染，后面 loadShelf 拉新数据只渲一次（避免旧状态闪现）
   // 会话过期优先处理：报「N 本失败（可能是半成品书）」会引导用户反复重试，而重试永远不会
   // 成功（cookie 已失效）。收敛到登录页并说明原因。
@@ -2113,7 +2127,8 @@ async function openTrash() {
 
 async function loadTrash() {
   const data = await api.trash();
-  if (Number(data.trashDays) > 0) trashDays = Number(data.trashDays); // 服务端生效值（env 可覆盖默认）
+  if (Number(data.trashDays) > 0) trashDays = Number(data.trashDays);
+  applyTrashDaysText(); // 服务端生效值（env 可覆盖默认）
   const list = data.books || [];
   els.trashCount.textContent = list.length ? `${list.length} 本` : '';
   const wrap = els.trashList;

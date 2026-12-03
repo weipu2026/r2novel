@@ -10,7 +10,7 @@ import { json, readJsonBody, getWithEtag, tryParseJson, putIf } from '../core/ba
 import { KEY, IDX_SAVE_TRIES, KEY_IDX } from '../core/const.js';
 import { readBook } from '../store/book.js';
 import { openIndex } from '../store/open.js';
-import { looksRoot } from '../store/shard.js';
+import { looksRoot, inTrash, indexHasRoot } from '../store/shard.js';
 
 /* ---------------- 进度（DR-02：R2 小对象 + index 镜像供书架角标） ---------------- */
 
@@ -19,6 +19,16 @@ const EMPTY_PROG = { ch: 0, ratio: 0, updatedAt: 0 };
 async function apiProgressGet(store, id) {
   const t = await store.getText(KEY.progress(id));
   if (t == null) return json(EMPTY_PROG);
+  // 已软删/已硬删的书不得把残留进度当成「可读状态」返回（第二轮 P2）。不存在的进度
+  // 仍走上面的空基线，保持老客户端行为；只有「确实有进度但书已不在架」才 404。
+  // 用只读 root 的判定，避免 GET 进度顺手触发 v1 迁移/重建（读请求不产生写副作用）。
+  const onShelf = await indexHasRoot(store, id);
+  if (!onShelf) {
+    const meta = await readBook(store, id).catch(() => null);
+    if (!meta || meta.status === 'ready' || (await inTrash(store, id))) {
+      return json({ error: '书不存在或已删除' }, 404);
+    }
+  }
   try {
     return json(JSON.parse(t));
   } catch {
@@ -30,7 +40,19 @@ async function apiProgressPut(req, store, id) {
   const bj = await readJsonBody(req, 16 * 1024);
   if (bj.err) return json({ error: bj.err }, bj.status);
   const body = bj.body;
-  const ch = Math.max(0, Math.floor(Number(body.ch) || 0));
+  // 先探 root（后面镜像也要用，不算额外读）。不在 root.map 的书可能是刚建草稿，也可能
+  // 已被软删/根本不存在；花 1 次 meta（+ 必要时 trash）区分，避免给幽灵 id 写进度。
+  const rootGot = await getWithEtag(store, KEY_IDX.root);
+  const rootRaw = rootGot ? rootGot.text : null;
+  const root = rootRaw != null ? tryParseJson(rootRaw) : null;
+  const inMap = looksRoot(root) && Number.isInteger(root.map[id]) && root.map[id] >= 0 && root.map[id] < root.shards;
+  if (!inMap) {
+    const meta = await readBook(store, id).catch(() => null);
+    if (!meta) return json({ error: '书不存在' }, 404);
+    if (await inTrash(store, id)) return json({ error: '书已删除' }, 404);
+  }
+  const chNum = Number(body.ch);
+  const ch = Number.isFinite(chNum) ? Math.max(0, Math.floor(chNum)) : 0;
   let ratio = Number(body.ratio);
   if (!Number.isFinite(ratio)) ratio = 0;
   ratio = Math.min(1, Math.max(0, ratio));
@@ -102,11 +124,8 @@ async function apiProgressPut(req, store, id) {
     // root 不可解析时也直接收工：自愈该由书架 GET 触发，不该让一次进度写入去猜整库。
     // 这次读顺便透传给 openIndex（rootRaw/rootEtag）——书**在架**时不再多花一次读，
     // 与改造前的子请求数持平；书不在架时则省掉 1+K（旧实现每次白读整库）。
-    const got = await getWithEtag(store, KEY_IDX.root);
-    const rootRaw = got ? got.text : null;
-    const root = rootRaw != null ? tryParseJson(rootRaw) : null;
-    if (!looksRoot(root) || !Number.isInteger(root.map[id])) return json({ ok: true, updatedAt: data.updatedAt });
-    const idx = await openIndex(store, { single: id, rootRaw, rootEtag: got ? got.etag : null });
+    if (!inMap) return json({ ok: true, updatedAt: data.updatedAt });
+    const idx = await openIndex(store, { single: id, rootRaw, rootEtag: rootGot ? rootGot.etag : null });
     const book = idx.get(id);
     // 书不在架（已删/未发布）：书架镜像无处可写，但进度**真值已落盘** → updatedAt 照回。
     // 不回的话客户端基线跟不上，它下一次写入会被自己刚写的版本拒掉（白跑一次对账）。
@@ -119,8 +138,14 @@ async function apiProgressPut(req, store, id) {
     // 原样返回 —— 旧客户端/外部探针 PUT 一个超大 ch 后，恢复阅读会定位到不存在的章节。
     // 正常前端已 clamp，只有异常输入走到这里；多一次写，且只在越界时发生（正常路径零成本）。
     if (mch !== ch) {
+      // 2026-12-03 复查 P3：clamp 写回必须 CAS。无条件 putText 会盖掉「本请求读镜像期间
+      // 另一台设备刚写的新进度」（越界输入才会走到这里，但方向必须是「宁可少压一次」）。
+      // 冲突就放弃 clamp：真值已是别人写的新版本，下一次 PUT 会自行收敛。
       data = { ...data, ch: mch };
-      await store.putText(KEY.progress(id), JSON.stringify(data));
+      const cur = await getWithEtag(store, KEY.progress(id));
+      if (cur && cur.etag) {
+        await putIf(store, KEY.progress(id), JSON.stringify(data), cur.etag).catch(() => null);
+      }
     }
     const cur = book.prog;
     // 刷新条件＝「换章」或「读完状态翻转」。

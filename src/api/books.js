@@ -7,12 +7,12 @@
 
 import { TRASH_DAYS, CHAPTER_MAX, TAG_MAX } from '../../public/js/shared-const.js';
 import { normTitle } from '../../public/js/shared-text.js';
-import { json, readJsonBody, getWithEtag } from '../core/base.js';
-import { KEY, KEY_IDX } from '../core/const.js';
+import { json, readJsonBody, getWithEtag, tryParseJson } from '../core/base.js';
+import { KEY, KEY_IDX, IDX_SHARD_MAX } from '../core/const.js';
 import { putStatus } from '../store/book.js';
 import { indexEntryFromMeta } from '../store/entry.js';
 import { openIndex } from '../store/open.js';
-import { safeStr, shardCapExceeded, readIndex, newId } from '../store/shard.js';
+import { safeStr, shardCapExceeded, readIndex, newId, looksRoot, IDX_SHARD_CAP } from '../store/shard.js';
 import { PRIVATE_CC, idxFingerprint, etagOf, ifNoneMatch, notModified, memoGet, memoSet, l2Get, l2Put } from './idx-cache.js';
 
 /* ---------------- 书架 / 建书 ---------------- */
@@ -49,6 +49,12 @@ async function apiBooks(store, env, req) {
   // 先探 root：拿 etag + 片数（1 次读）。root 缺失（新装 / v1 迁移前）或形状不对 → fp=null，
   // 直接走完整 openIndex，迁移 / 自愈都在那里面。
   const probe = await getWithEtag(store, KEY_IDX.root);
+  // 熔断必须在全量读之前：root 声明超过 40 片时，下面 openIndex 会先烧掉 1+K 个读再 500，
+  // 而 Free 单请求只有 50 个子请求。先读 root 的这一次探针把超限变成明确的 409。
+  const probeRoot = probe ? tryParseJson(probe.text) : null;
+  if (looksRoot(probeRoot) && Number(probeRoot.shards) > IDX_SHARD_CAP) {
+    return json({ error: `书库分片过多（${probeRoot.shards} 片），书架暂时不可用，请先缩减书库` }, 409);
+  }
   const fp = await idxFingerprint(store, probe);
   // ⚠️ salt 必须带 trashDays：它不进指纹却会改响应体，漏了就是「改了 env，客户端永远看不到新值」。
   const etag = fp ? etagOf(fp, 'd' + trashDays) : null;
@@ -71,6 +77,14 @@ async function apiBooks(store, env, req) {
 
   // miss：正常路径。probe 复用给 openIndex（省 1 次 root 读），对账/自愈全在它里面，一行未动。
   const idx = probe ? await openIndex(store, { rootRaw: probe.text, rootEtag: probe.etag }) : await openIndex(store);
+  // 分片不完整（外部删除/双坏）时绝不能返回 200 + 部分书架：前端只校验 books 是数组，
+  // 合法空数组合把 IndexedDB 快照覆盖成空；下一次发布还会把缺失片当新片写回，老索引被覆盖。
+  if (Array.isArray(idx.incomplete) && idx.incomplete.length) {
+    return json({ error: `索引分片不完整（${idx.incomplete.map((x) => 's' + x.shard).join(', ')}），书架暂不可用；请重试或检查 R2 对象` }, 503);
+  }
+  if (idx.shardCount > IDX_SHARD_CAP) {
+    return json({ error: `书库分片过多（${idx.shardCount} 片），书架暂时不可用，请先缩减书库` }, 409);
+  }
 
   // 直通拼接（2026-12-03）：分片文件本身就是 `{"books":[...]}`，响应的形状也一样，
   // 于是「parse 成对象 → 拼数组 → 再 stringify」这一整趟可以省掉，直接把各片内层拼起来。
@@ -86,8 +100,16 @@ async function apiBooks(store, env, req) {
     // 注意**不要**改成 Uint8Array 分块流式（实测 28ms，比解析还慢——TextEncoder 把 320KB
     // 重新编码一遍比这趟 stringify 更贵）。
     const P = BOOKS_HEAD.length;
-    const parts = new Array(texts.length);
-    for (let i = 0; i < texts.length; i++) parts[i] = texts[i].slice(P, texts[i].length - 2);
+    // 空分片（`{"books":[]}`）的内层是空串：直接 join 会在响应里留下 `[{…},]` 这种尾逗号，
+    // 200 + 非法 JSON 会被前端 r.json().catch 吞成空对象 → 整架书看起来消失（2026-12-03 复查 P0）。
+    // 空片是合法盘面（某片的书被删光），所以这里按「内层非空」过滤，而不是把整条捷径判死。
+    const parts = [];
+    for (let i = 0; i < texts.length; i++) {
+      const inner = texts[i].slice(P, texts[i].length - 2);
+      // 只跳过「全空白」的片；手工/历史分片里如果内层是 ` , ` 之类仍会产生坏 JSON，
+      // 但那种形状已超出 splice 的验证范围，宁可让前端解析失败（不会静默清空）。
+      if (inner.trim()) parts.push(inner);
+    }
     body = BOOKS_HEAD + parts.join(',') + BOOKS_TAIL + JSON.stringify(trashDays) + '}';
   } else {
     body = JSON.stringify({ books: idx.books, trashDays });
@@ -114,14 +136,25 @@ async function apiCreateBook(req, env, store) {
   if (!title) return json({ error: '书名不能为空' }, 400);
   if (!input.chapters.length) return json({ error: '没有章节' }, 400);
 
-  // #144 P3（天花板标注）：判重走全量索引（openIndex = root + K 片，K≈ceil(本数/500)）。
-  // 2 万本 ≈ 41 片 → 1(root)+41(片)+固定开销已贴近 50 子请求硬顶；千本级（2 片）完全无忧。
+  // #144 P3（天花板标注）：判重走全量索引（openIndex = root + K 片，K≈ceil(本数/250)）。
+  // 1 万本 = 40 片 → 1(root)+40(片)+固定开销已贴近 50 子请求硬顶；千本级（4 片）完全无忧。
   // 若未来书库真到万级，需按 normTitle 建辅助映射而不是全量拉——当前规模不值得为此
   // 多维护一个分片结构。
   // #145 P3-1：判重全量读 1+K（同 apiTagsList），K≥50 读不动直接 500。先探 root。
   const over = await shardCapExceeded(store);
   if (over) return json({ error: `书库分片过多（${over} 片），暂时无法新建书籍` }, 409);
   const index = await readIndex(store);
+  if (Array.isArray(index.incomplete) && index.incomplete.length) {
+    return json({ error: '索引分片不完整，暂时无法判重/新建；请先刷新书架触发自愈' }, 503);
+  }
+  if (Number(index.shards) > IDX_SHARD_CAP) {
+    return json({ error: `书库分片过多（${index.shards} 片），暂时无法新建书籍` }, 409);
+  }
+  // 分片数到顶时即使末片还有空位也拒绝新建（与 createBookRecord 的判重/容量口径一致）：
+  // 允许建出一本永远发布不了的 meta 只会把失败推迟到用户上传完全部正文之后。
+  if ((index.books || []).length >= IDX_SHARD_CAP * IDX_SHARD_MAX) {
+    return json({ error: `书库已达 ${IDX_SHARD_CAP * IDX_SHARD_MAX} 本上限，无法再新建书籍` }, 409);
+  }
   const nt = normTitle(title);
   const dup = (index.books || []).find((b) => normTitle(b.title) === nt);
   if (dup) {
@@ -142,14 +175,18 @@ async function apiCreateBook(req, env, store) {
  *  负字数会直接写进 meta 与书架摘要，前端按字数排序/统计全歪。 */
 function normalizeBookInput(body) {
   const b = body && typeof body === 'object' ? body : {};
+  // Number('Infinity') 是 Infinity，JSON.stringify 会把它写成 null；负数/小数同样会污染
+  // 书架统计与排序。统一夹成有限非负整数；cleanVer 必须是正整数（清洗版本是缓存键的一部分）。
+  const wc = Number(b.wordCount);
+  const cv = Number(b.cleanVer);
   return {
     title: safeStr(b.title, 120),
     chapters: Array.isArray(b.chapters) ? b.chapters.slice(0, CHAPTER_MAX) : [],
     author: safeStr(b.author, 60),
     note: safeStr(b.note, 500),
     tags: Array.isArray(b.tags) ? b.tags.map((t) => safeStr(t, 30)).filter(Boolean).slice(0, TAG_MAX) : [],
-    wordCount: Math.max(0, Number(b.wordCount) || 0),
-    cleanVer: Number(b.cleanVer) || 1,
+    wordCount: Number.isFinite(wc) ? Math.max(0, Math.floor(wc)) : 0,
+    cleanVer: Number.isInteger(cv) && cv > 0 ? cv : 1,
     pinned: !!b.pinned,
   };
 }

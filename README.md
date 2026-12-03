@@ -67,7 +67,7 @@
 ### 🧰 书库管理（数据安全）
 - **回收站软删**：删除进回收站保留 15 天，可随时恢复；过期惰性清理（挂在回收站页，书架加载永不等待），多章书自动分批删（单批 ≤30 章、并发执行）
 - **raw 原件留档**：上传的原件永远在 R2，**一键重新清洗**（换分章规则/清理项后整本重洗，进度按同名章保留）
-- **index.json.bak 自动快照**：每次发布/删除/恢复前先备份书架索引，防写坏
+- **索引 .bak 快照与写序保护**：`root.json` 与既有脏分片在写前各留 `.bak`（新片以首份内容作基线）；只改既有片时指针先落、数据后写，涉及新片时新片先落、root 最后提交；失败会 CAS 回滚或由盘上分片重建，避免半写把书架指针推进到错误布局
 - **导出清洗后 txt**：书架菜单或阅读页一键导出（含书名/作者/章节标题）
 
 ## 快速开始（本地联调）
@@ -79,7 +79,7 @@ cp .dev.vars.example .dev.vars  # 填 ADMIN_PASSWORD / SESSION_SECRET
 
 npm run dev                     # → http://localhost:8088（数据落 data-dev/）
 
-npm test                        # 单测 676 项（另开终端）
+npm test                        # 单测 690 项（另开终端）
 SMOKE_PASSWORD=<.dev.vars 里的 ADMIN_PASSWORD> npm run smoke    # 端到端冒烟 55 项
 SMOKE_PASSWORD=<口令> SMOKE_CLEANUP=1 npm run smoke             # 冒烟 + 自动清走测试书（可重复执行）
 ```
@@ -89,7 +89,7 @@ SMOKE_PASSWORD=<口令> SMOKE_CLEANUP=1 npm run smoke             # 冒烟 + 自
 | 命令 | 说明 |
 |---|---|
 | `npm run dev` | 本地联调服务器（端口 8088，与生产共用同一套路由核心代码） |
-| `npm test` | 676 项单测（`test/*.test.mjs`，55 个文件）：编码清洗分章 + API 全链路 + OPDS + 书库管理 + 审计回归 + 残留诊断 + 批量/标签治理 + 请求体护栏 + 阅读状态 + 星标 + 索引分片 + CSS 规范 + 章节编辑器 DOM 桩回归 + 状态滞后/乐观更新回归 + 作者筛选回归 + 部署预检回归 + 逐轮修复回归（review-fix*） |
+| `npm test` | 690 项单测（`test/*.test.mjs`，57 个文件）：编码清洗分章 + API 全链路 + OPDS + 书库管理 + 审计回归 + 残留诊断 + 批量/标签治理 + 请求体护栏 + 阅读状态 + 星标 + 索引分片 + CSS 规范 + 章节编辑器 DOM 桩回归 + 状态滞后/乐观更新回归 + 作者筛选回归 + 部署预检回归 + 逐轮修复回归（review-fix*） |
 | `npm run smoke` | 端到端冒烟 55 项：M1 全链路 + M2 管理整套 + v1.1 章节编辑 + OPDS 通道；`SMOKE_CLEANUP=1` 结束自动清理测试书 |
 | `npm run check` | 五道门禁：① 跨平台语法检查 ② 跨层依赖白名单（node 侧反向导入）③ 模块一致性（命名导入/再导出存在性、全大写常量漏 import、上传域宿主能力、import/export 路径存在性）④ 三端存储原语同构（10 原语）⑤ SW SHELL 双向比对（静态资源必须预缓存、清单不得指向不存在文件），任一违规 RC=1 |
 | `npm run icons` | 重新生成 PWA 图标（零依赖 zlib 手写 PNG） |
@@ -125,7 +125,7 @@ R2 桶（私有；无公开读、无直链）
 | PUT / GET `/api/books/:id/chapters/:key` | 传/读一章正文（UTF-8，≤2MB/章） |
 | PATCH / DELETE `/api/books/:id/chapters/:key` · POST `.../chapters/insert` | 就地编辑：改标题·正文 / 删章 / 插章（进度自动迁移，cleanVer+1） |
 | PUT / GET `/api/books/:id/raw` | 上传/取原件（≤50MB，重洗依据） |
-| POST `/api/books/:id/publish` | 发布（并发抽样校验 3 章 + index.bak 快照 + 孤儿章节续清） |
+| POST `/api/books/:id/publish` | 发布（并发抽样校验 3 章 + root/分片 `.bak` 快照 + 孤儿章节续清） |
 | GET `/api/trash` · DELETE `/api/trash/:id` | 回收站列表（触发惰性清扫）/ 彻底删除（单批 ≤30 章并发删，按 `remaining` 续调） |
 | GET / PUT `/api/progress/:id` | 阅读进度 `{ch(1-based), ratio}`；PUT 仅在**换章/读完翻转**时同步书架镜像（越界章号服务端压回末章） |
 | GET / DELETE `/api/diag/orphans` | 残留扫描（无主书/残留/章表外正文三类分报）/ 批量删无主对象（活书引用回验拒删） |
@@ -154,7 +154,7 @@ R2 桶（私有；无公开读、无直链）
 | Key | 内容 |
 |---|---|
 | `meta/idx/root.json`（+.bak） | 书架索引布局：`{v:2, shards:n, map:{书id:分片号}}`；成员变化才写 |
-| `meta/idx/s<N>.json`（+.bak） | 书架摘要分片（≤500 本/片）；写只碰脏分片，改动前快照到片 `.bak` |
+| `meta/idx/s<N>.json`（+.bak） | 书架摘要分片（≤250 本/片）；写只碰脏分片，改动前快照到片 `.bak` |
 | `meta/index.json`（+.bak） | **迁移后冻结保留**（旧代码回滚窗口）；原文另存 `meta/index.json.v1.bak` |
 | `meta/trash.json` | 回收站（含分批清理进度） |
 | `meta/sec/brute.json` | 防爆破计数状态（IP 只存 SHA-256 哈希前缀，不落明文） |
@@ -272,7 +272,7 @@ r2novel/
 │   ├── check.mjs          五道门禁：语法 / 跨层依赖白名单 / 模块一致性 / 存储原语同构 / SW SHELL
 │   ├── verify-deploy.mjs  部署后核验：生产静态文件哈希比对（CI 自动跑）
 │   └── gen-icon.mjs       零依赖手写 PNG 图标
-├── test/                  55 个单测文件，676 项（`test/*.test.mjs`，公共脚手架见 _harness.mjs 与 _dom-stub.mjs）
+├── test/                  57 个单测文件，690 项（`test/*.test.mjs`，公共脚手架见 _harness.mjs 与 _dom-stub.mjs）
 ├── .github/workflows/deploy.yml   push main → 测试 → 部署 → 生产冒烟
 ├── wrangler.toml          Worker/R2/限额配置（无凭据无域名）
 └── .dev.vars.example      本地开发变量模板
@@ -295,6 +295,8 @@ r2novel/
 - 清洗质量依赖分章正则；极冷门目录格式会在预览页显示「未识别（整本一章）」——超大文件会自动分段入库（不再 413 中断）。分章引擎内置自定义正则通道（`opts.pattern='custom'` + `opts.customSrc`），但**UI 尚未开放入口**。
 - 免费计划下 OPDS / `/export` 整本流式导出仅支持 ≤40 章的书；更大书请用网页端「导出」（自动逐章拉取，无此限制）。
 - 书架镜像的**百分比**只在换章时刷新（消除写放大），故角标百分比可能滞后于真实滚动位置；「读到第几章」与阅读状态始终准确，点进去即读真实进度。
+- **索引容量硬上限 40 片 × 250 本 = 1 万本**：建书、发布、恢复在达到上限后会返回 409，不会拆出第 41 片让书「存在但永远读不到」。免费版 10ms CPU 的实际建议规模仍按千本级留余量。
+- **索引不完整时书架会明确 503**（root/分片缺失、双坏或自愈失败），不会用 200 空书架覆盖本地快照；先刷新书架触发自愈，仍失败再检查 R2 对象或走「检查残留」。
 - 小说内容仅限本人合法持有；库不公开、无分享功能。
 
 ---
@@ -303,7 +305,7 @@ r2novel/
 
 | 验证 | 结果 |
 |---|---|
-| 单测（`test/*.test.mjs`，55 个文件，含索引分片专项、章节编辑器 DOM 桩回归与逐轮修复回归） | 676/676 ✓ |
+| 单测（`test/*.test.mjs`，57 个文件，含索引分片专项、章节编辑器 DOM 桩回归与逐轮修复回归） | 690/690 ✓ |
 | 端到端冒烟（M1 全链路 + M2 管理整套 + v1.1 章节编辑 + OPDS 通道） | 55/55 ✓ |
 | 浏览器实测套件（`.ui-tests/` 脚本不入库，本地串行跑） | 全量回归 21 套件全过（含端到端冒烟 55 项） ✓ |
 | 五道门禁（语法 / 跨层依赖 / 模块一致性 / 存储原语同构 / SW SHELL）+ 部署后哈希核验 / wrangler 打包 dry-run | ✓ |

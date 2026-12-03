@@ -233,7 +233,9 @@ export async function openBook(id) {
     meta = await api.bookMeta(id);
   } catch (e) {
     if (e instanceof ApiError && e.status === 401) throw e;
-    // 网络失败 → 用本地整本缓存的书目打开（离线场景）
+    // 4xx（已软删 404 / 更新中 409）必须如实抛给调用方；只有网络错误/5xx 才回退离线缓存，
+    // 否则已删除的书仍能从 IndexedDB 打开。
+    if (e instanceof ApiError && e.status < 500) throw e;
     const off = await offline.getBook(id).catch(() => null);
     if (off) meta = { ...off, id }; // IndexedDB 记录只存 bookId，补齐 id 供后续取章
     else throw e;
@@ -405,7 +407,14 @@ async function loadChapter(idx) {
       return t;
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) throw e;
-      // 网络失败 → 离线缓存兜底
+      // 404（章节已删）/409（书更新中）不能回退本地旧正文；只有网络错误/5xx 才离线兜底。
+      if (e instanceof ApiError && e.status < 500) {
+        // 404 顺手清掉这一章的离线副本，避免下次再命中已删除正文。
+        if (e.status === 404) {
+          try { offline.delChapter?.(book.id, ch.key)?.catch(() => {}); } catch { /* 老版本无 delChapter */ }
+        }
+        throw e;
+      }
       const off = await offline.getChapter(book.id, ch.key).catch(() => null);
       if (off != null) {
         cachePut(ck, off);

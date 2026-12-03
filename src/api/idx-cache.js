@@ -68,7 +68,18 @@ async function idxFingerprint(store, probe) {
     );
     // 任一片读不到 etag（片缺失 → 归 bak 自愈管）→ 不判命中
     if (!etags.every((e) => typeof e === 'string' && e)) return null;
-    return probe.etag + '|' + etags.join('|');
+    // root.shards 只会声明 0..shards-1；若盘上还有更高号分片（新片先写、root 后写失败的
+    // 孤儿片），它不在上面这组 head 里，不把 diskMax 混进指纹就会出现：书架 304 命中旧 body，
+    // 高号片里的书永远不出现。list 失败 → 指纹不成立（宁可 miss，不可 stale）。
+    const l = await store.list('meta/idx/', 1);
+    let diskMax = -1;
+    for (const o of l.objects) {
+      const m = /^meta\/idx\/s(\d+)\.json(?:\.bak)?$/.exec(o.key);
+      if (m) diskMax = Math.max(diskMax, Number(m[1]));
+    }
+    // root 声明的片号与盘上最大片号不一致 → 本次响应必须走 openIndex 自愈，不能 304/缓存。
+    if (diskMax >= shards) return null;
+    return probe.etag + '|' + etags.join('|') + '|x' + diskMax;
   } catch {
     // head 失败（网络/权限/限流）必须降级成 miss：少一次命中只是慢，抛上去就是「书架打不开」
     return null;

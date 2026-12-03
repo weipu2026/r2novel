@@ -5,7 +5,7 @@
  *
  * R2 key 布局：
  *   meta/idx/root.json       书架索引 v2 根：{ v:2, shards:n, map:{ id: 分片号 } }（含 .bak）
- *   meta/idx/s<N>.json       书架摘要分片（≤500 本/片，含 .bak；条目含 pinned / 进度镜像 prog）
+ *   meta/idx/s<N>.json       书架摘要分片（≤250 本/片，含 .bak；条目含 pinned / 进度镜像 prog）
  *   meta/index.json(.bak)    v1 单文件索引——迁移后**冻结不再读写**，留作旧代码回滚窗口的只读快照；
  *                            迁移时另存 meta/index.json.v1.bak 双保险
  *   meta/trash.json          回收站（软删书，15 天惰性清理）
@@ -214,7 +214,7 @@ async function handleApi(req, env, store, url, p) {
     return notFound();
   }
   if (mCh && req.method === 'PUT') return apiPutChapter(req, env, store, mCh[1], mCh[2]);
-  if (mCh && req.method === 'GET') return apiChapter(store, mCh[1], mCh[2]);
+  if (mCh && req.method === 'GET') return apiChapter(store, mCh[1], mCh[2], req);
   if (mCh && req.method === 'PATCH') return apiPatchChapter(req, env, store, mCh[1], mCh[2]);
   if (mCh && req.method === 'DELETE') return apiDeleteChapter(store, mCh[1], mCh[2]);
   if (mCh) {
@@ -315,10 +315,15 @@ export async function handleRequest(req, env, store) {
       // （IDX_CONFLICT 的 message 无害，且客户端要靠 409 重试）。
       const authed = await verifyCookie(req, env).catch(() => false);
       console.error('[api] 未捕获异常:', e && e.stack ? e.stack : e);
-      return json(
-        { error: authed && e && e.message ? e.message : '服务器内部错误' },
-        isIdxConflict(e) ? 409 : 500
-      );
+      const code = e && e.code;
+      const status = isIdxConflict(e) || code === 'IDX_TOO_MANY'
+        ? 409
+        : code === 'IDX_INCOMPLETE' || code === 'IDX_LIST_TRUNCATED' || code === 'TRASH_CORRUPT'
+          ? 503
+          : 500;
+      // 数据完整性错误对未认证者也不泄露内部细节：503 只回通用提示。
+      const detail = status === 503 ? '数据完整性校验失败，请刷新书架或稍后重试' : (authed && e && e.message ? e.message : '服务器内部错误');
+      return json({ error: detail }, status);
     }
   }
 

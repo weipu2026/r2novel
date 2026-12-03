@@ -68,15 +68,14 @@ test('副档：creating 挡读 409，publish 放行 200 并写入 {s:ready} 副�
   assert.equal(r.text, '正文');
 });
 
-test('副档：老书无副档时回落 meta 判定并补写副档（一次性迁移）', async () => {
+test('副档：老书无副档时回落 meta 判定；GET 不产生补写副作用（第二轮 P2）', async () => {
   const store = memStore();
   const cookie = await login(store);
   const id = await makeReadyBook(store, cookie, '老书', 2);
   store._map.delete(`meta/sec/st/${id}.json`); // 模拟存量书
   const r = await call(store, req(`/api/books/${id}/chapters/1`, { cookie }));
   assert.equal(r.status, 200, '无副档应回落 meta 放行 ready 书');
-  const st = JSON.parse(await store.getText(`meta/sec/st/${id}.json`));
-  assert.equal(st.s, 'ready', '回落时应补写副档');
+  assert.equal(await store.getText(`meta/sec/st/${id}.json`), null, 'GET 不得补写副档：读接口不产生写副作用');
 });
 
 /* ---------------- ② 进度镜像只在换章时更新 ---------------- */

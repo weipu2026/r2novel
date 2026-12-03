@@ -20,7 +20,7 @@ async function readBook(store, id) {
 /** 状态副档读写：{ s: 'ready'|'creating' }，~20B。写点与 meta.status 赋值点一一对应（建书/更新/发布）。
  * 副档缺失/损坏 → 回落全量 meta 并补写副档（存量书一次性迁移），meta 也没有 → null。 */
 const putStatus = (store, id, s) => store.putText(KEY.st(id), JSON.stringify({ s }));
-async function readStatus(store, id) {
+async function readStatus(store, id, { writeBack = true } = {}) {
   try {
     const t = await store.getText(KEY.st(id));
     if (t) {
@@ -32,7 +32,8 @@ async function readStatus(store, id) {
   }
   const meta = await readBook(store, id);
   if (!meta) return null;
-  await putStatus(store, id, meta.status).catch(() => {}); // 尽力补档：失败不影响本次判定
+  // 读接口（GET 章节）传 writeBack:false：副档补写交给发布/编辑等写路径，GET 不再产生写副作用。
+  if (writeBack) await putStatus(store, id, meta.status).catch(() => {});
   return meta.status;
 }
 

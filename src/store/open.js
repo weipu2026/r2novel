@@ -7,7 +7,7 @@
 
 import { putIf, getWithEtag, tryParseJson } from '../core/base.js';
 import { IDX_SHARD_MAX, KEY_IDX } from '../core/const.js';
-import { readIndexRaw, makeHandle, loadIdxShard, looksRoot } from './shard.js';
+import { readIndexRaw, makeHandle, loadIdxShard, looksRoot, IDX_SHARD_CAP } from './shard.js';
 
 async function migrateV1(store, { rootEtag = null } = {}) {
   // #144 P3（天花板标注）：迁移是**全量一次性**写（每分片 2 写 + v1 bak + root），分片数 K
@@ -17,6 +17,15 @@ async function migrateV1(store, { rootEtag = null } = {}) {
   const books = (legacy.books || []).filter((b) => b && b.id);
   const chunks = [];
   for (let i = 0; i < books.length; i += IDX_SHARD_MAX) chunks.push(books.slice(i, i + IDX_SHARD_MAX));
+  // v2 的公开容量上限是 IDX_SHARD_CAP 片（40 = 1 万本）。旧 v1 若超过这个数，生成 80 片后
+  // 每个书架请求都要 81 次读、且单次迁移写 160+ 个子请求，必然 500；更不能只迁移一部分
+  // 把其余书写丢。这里在**任何写之前**拒绝，保留 v1 原文件，交给用户/运维先缩库。
+  if (chunks.length > IDX_SHARD_CAP) {
+    throw Object.assign(
+      new Error(`书库共 ${books.length} 本，超过 v2 上限 ${IDX_SHARD_CAP * IDX_SHARD_MAX} 本（${IDX_SHARD_CAP} 片），已停止自动迁移`),
+      { code: 'IDX_TOO_MANY' }
+    );
+  }
   const root = { v: 2, shards: chunks.length, map: {} };
   chunks.forEach((arr, n) => {
     for (const b of arr) root.map[b.id] = n;
@@ -59,7 +68,12 @@ async function migrateV1(store, { rootEtag = null } = {}) {
 /** root 与 root.bak 双坏（极罕见）：由分片内容重建 root。分片文件名即分片号，成员归属从片内容推导。
  * 每片都经 loadIdxShard（含片 bak 回落）——重建是最后一环，不能比常规读更容易丢字节。 */
 async function rebuildIdxRoot(store) {
-  const l = await store.list('meta/idx/', 2);
+  const l = await store.list('meta/idx/', 10);
+  if (l.truncated) {
+    // 分片清单本身读不全时重建会漏掉高号片（书从 map 消失）。宁可失败让下次请求重试，
+    // 也不能用残缺清单写出一份「合法但少书」的 root。
+    throw Object.assign(new Error('索引分片清单过大，重建被截断，已停止以免丢书'), { code: 'IDX_LIST_TRUNCATED' });
+  }
   // 片号从「主片名」与「片 bak 名」两处一起收集：主片被外部删掉而片 bak 还在时，只认主片名会把
   // 那一整片从 map 里抹掉——本来可救的字节被重建动作自己丢掉。
   const nums = new Set();
@@ -67,19 +81,29 @@ async function rebuildIdxRoot(store) {
     const m = /^meta\/idx\/s(\d+)\.json(?:\.bak)?$/.exec(o.key);
     if (m) nums.add(Number(m[1]));
   }
+  // 重建本身要逐片读（1 + K 子请求）。K > 40 时无论怎么重试都超 Free 50 硬顶，
+  // 先明确拒绝，别把一次「自愈」变成 80 次读后的 500。
+  if (nums.size > IDX_SHARD_CAP) {
+    throw Object.assign(new Error(`索引分片数 ${nums.size} 超过上限 ${IDX_SHARD_CAP}，无法在单请求内重建`), { code: 'IDX_TOO_MANY' });
+  }
   // 逐片走 loadIdxShard（主片 → 片 bak 回落），不再自己 getText/parse：重建路径必须与常规读共用
   // 同一套自愈判据，否则「主片坏、片 bak 好」时重建会拿空数组覆盖真相（P2-2）。
   // 主片与片 bak 都读不出的片 → books:[]：其书在 R2 的 meta/正文仍在，会以「无主书」出现在残留
   // 扫描里、经回收站找回；片号本身保留（不把「读不到」当成「确认没有」）。
   const shards = await Promise.all([...nums].sort((a, b) => a - b).map((n) => loadIdxShard(store, n)));
+  // 只有 s999 一个孤儿片时 nums.size=1，但重建后的 root.shards=1000；必须在补空占位片之前
+  // 按「最大片号+1」拒绝，否则一次自愈会先读 1000 片，直接超 50 子请求硬顶。
+  const topN = shards.length ? shards[shards.length - 1].n : -1;
+  if (topN + 1 > IDX_SHARD_CAP) {
+    throw Object.assign(new Error(`索引分片号 ${topN} 超过上限 ${IDX_SHARD_CAP - 1}，无法在单请求内重建`), { code: 'IDX_TOO_MANY' });
+  }
   // 片号有空洞（主片与片 bak 都被外部删掉）时补空占位片：重建后 root.shards 必须 = 最大片号+1，
   // 而全量加载是按 0..root.shards-1 逐个读的——少一格就会让高号片（内容完好）永远读不到。
   const hasN = new Set(shards.map((s) => s.n));
-  const topN = shards.length ? shards[shards.length - 1].n : -1;
   for (let n = 0; n <= topN; n++) if (!hasN.has(n)) shards.push({ n, raw: undefined, books: [], missing: true });
   shards.sort((a, b) => a.n - b.n);
   const root = { v: 2, shards: shards.length, map: {} };
-  for (const s of shards) for (const b of s.books) root.map[b.id] = s.n;
+  for (const s of shards) for (const b of s.books) if (b && b.id) root.map[b.id] = s.n;
   const rootRaw = JSON.stringify(root);
   // 重建是最后一环：无条件写（上面已经确定性读出了全部片），但要把新版本号收下来交给 handle
   const writes = [putIf(store, KEY_IDX.root, rootRaw, undefined)];
@@ -145,7 +169,15 @@ export async function openIndex(store, opts = {}) {
       // 反方向（root 在、分片全丢）有 resumeMigration 的「盘上无任何分片才动」保护，这一侧也必须
       // 有对称守卫：v1Bak 存在 ⇒ 迁移发生过 ⇒ 走「由分片重建」（幂等，以盘上分片为真相）。
       const v1bak = await getWithEtag(store, KEY_IDX.v1Bak);
-      if (v1bak) return rebuildIdxRoot(store);
+      if (v1bak) {
+        // 有迁移留档但盘上**一个分片都没有**：这是迁移只写了 v1Bak 就中断的半途态，
+        // 直接重建会得到空 root（v1 里的书全丢）；此时重跑迁移是幂等的。盘上已有任何分片
+        // 才以分片为真相重建，避免把迁移之后新增的书回滚掉。
+        const l = await store.list('meta/idx/', 2);
+        const hasShard = l.objects.some((o) => /^meta\/idx\/s\d+\.json(?:\.bak)?$/.test(o.key));
+        if (!hasShard && !l.truncated) return migrateV1(store);
+        return rebuildIdxRoot(store);
+      }
       // ⚠️ R150 P1-2：v1Bak 只在「迁移时确实读到过 v1 原文」才写（migrateV1 里 raw != null 才留档）。
       // 从头就是 v2 的库（生产正是这种）根本没有 v1Bak —— root 与 root.bak 双失时旧逻辑会落到
       // migrateV1，而它读不到 v1 index.json（books 为空）→ 写出 { v:2, shards:0, map:{} }：
@@ -158,12 +190,51 @@ export async function openIndex(store, opts = {}) {
       if (hasShard || l.truncated) return rebuildIdxRoot(store);
       return migrateV1(store);
     }
+    // root 文件存在但形状损坏：与「root 缺失 + v1Bak」同一套判据。若盘上连一个分片都没有，
+    // v1 留档是唯一可恢复的索引来源，重跑迁移（幂等）比由空分片重建出空 root 安全。
+    const v1bak = await getWithEtag(store, KEY_IDX.v1Bak);
+    if (v1bak) {
+      const l = await store.list('meta/idx/', 2);
+      const hasShard = l.objects.some((o) => /^meta\/idx\/s\d+\.json(?:\.bak)?$/.test(o.key));
+      if (!hasShard && !l.truncated) return migrateV1(store);
+    }
     return rebuildIdxRoot(store);
+  }
+
+  // root 合法但 shards:0、盘上却有分片：这是迁移/半写留下的「空指针」。若不重建，
+  // 全量模式只读 0 片 → 合法空书架，下一次发布还会把首片覆盖掉；single/append 更危险：
+  // 它不会读盘上的 s0，直接往 root 声明的「空首片」upsert，下一次 save 就把老 s0 覆盖。
+  // 因此这个判据不能只做全量模式，single/ids 也必须先自愈。
+  if (root.shards === 0) {
+    const l = await store.list('meta/idx/', 2);
+    if (l.truncated || l.objects.some((o) => /^meta\/idx\/s\d+\.json(?:\.bak)?$/.test(o.key))) {
+      return rebuildIdxRoot(store);
+    }
+  }
+  // root 合法但盘上存在更高号分片（root.shards 落后于盘）：典型来源是「新片先写、root 后写」
+  // 路径里 root 写失败，下一次启动只读 0..root.shards-1，会把高号片里的书全部漏掉。
+  // 这类盘面必须由分片重建 root（幂等，以盘为准），不能把 root 声明的 shards 当真相。
+  if (root.shards > 0 && !opts.single && !opts.ids) {
+    // 这是读路径的「尽力自愈」探针：list 失败不应把本来可读的书架打成 500，
+    // 拿不到清单就按 root 继续读，下一次请求再试。
+    let l = null;
+    try {
+      l = await store.list('meta/idx/', 1);
+    } catch {
+      l = null;
+    }
+    let diskMax = -1;
+    for (const o of l?.objects || []) {
+      const m = /^meta\/idx\/s(\d+)\.json(?:\.bak)?$/.exec(o.key);
+      if (m) diskMax = Math.max(diskMax, Number(m[1]));
+    }
+    if (diskMax >= root.shards) return rebuildIdxRoot(store);
   }
 
   if (opts.single) {
     // 单书模式：书已在片 → 该片；新书（恢复场景）→ 最后一片
-    const n = Number.isInteger(root.map[opts.single]) ? root.map[opts.single] : Math.max(0, root.shards - 1);
+    const mapped = root.map[opts.single];
+    const n = Number.isInteger(mapped) && mapped >= 0 && mapped < root.shards ? mapped : Math.max(0, root.shards - 1);
     const shard = root.shards > 0 ? await loadIdxShard(store, n) : { n: 0, raw: null, books: [] };
     if (root.shards === 0) {
       root.shards = 1;
@@ -172,7 +243,7 @@ export async function openIndex(store, opts = {}) {
     if (shard.books.some((b) => b && b.id === opts.single) || opts.append) {
       // 单书模式只加载一片 → 对账只做「补/改 map」，不做死指针摘除（看不到全局，会误删）。
       // opts.append：调用方已保证这个 id 不在索引里（发布新书 / 回收站恢复），要的是「能写进一片」；
-      // 没有它时缺书会落到下面的全量加载（1+K 子请求）——2 万本/40 片下逼近 50 硬顶（P2-5）。
+      // 没有它时缺书会落到下面的全量加载（1+K 子请求）——1 万本/40 片下逼近 50 硬顶（P2-5）。
       // map 里有指针却在该片找不到（指针错位）时，append 让 upsert 往那片补条目，比全量加载
       // 更贴合「让 map 与分片内容自洽」，也不会多出一条同 id 记录。
       return makeHandle(store, root, [shard], { single: opts.single, rootRaw: rootSrc, rootEtag, partial: true });
@@ -181,7 +252,7 @@ export async function openIndex(store, opts = {}) {
     // 自己修不了它 —— 表现为书架看得见、点进去 404。这里**不返回**，落到下面的全量加载一次，
     // 借构造期对账 ① 把 map 修齐（代价是这一次多读 K-1 片，且只在异常态发生）。
   } else if (opts.ids) {
-    const want = [...new Set(opts.ids.map((id) => root.map[id]).filter((n) => Number.isInteger(n) && n >= 0))];
+    const want = [...new Set(opts.ids.map((id) => root.map[id]).filter((n) => Number.isInteger(n) && n >= 0 && n < root.shards))];
     const shards = await Promise.all(want.sort((a, b) => a - b).map((n) => loadIdxShard(store, n)));
     return makeHandle(store, root, shards, { rootRaw: rootSrc, rootEtag, partial: true });
   }

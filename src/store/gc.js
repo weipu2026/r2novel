@@ -9,7 +9,7 @@ import { TRASH_DAYS } from '../../public/js/shared-const.js';
 import { getWithEtag } from '../core/base.js';
 import { PURGE_BATCH, KEY, ORPHAN_BATCH } from '../core/const.js';
 import { readBook } from './book.js';
-import { parseTrash, updateTrash, readTrash } from './shard.js';
+import { parseTrash, updateTrash, readTrash, indexHasStrict } from './shard.js';
 
 /* ---------------- 回收站惰性清理 / 彻底删除（分批，尊重 50 子请求预算） ---------------- */
 
@@ -38,6 +38,27 @@ async function purgeOnce(store, id, maxDel = PURGE_BATCH) {
   const i0 = t0.books.findIndex((b) => b.id === id);
   if (i0 < 0) return { entry: null, deleted: 0, done: true, remaining: 0 };
   let entry = t0.books[i0];
+  // P1（2026-12-03 复查）：软删的 idx.save 失败会留下「在架 + 在回收站」双态。此时若照常
+  // purge，过期清扫会把一本仍在架的书删成幽灵（书架有卡、点开 404）。书在架 ⇒ 绝不删它的
+  // 任何对象；只摘掉这条垃圾条目，让盘面回到「只在架」。
+  // 第二轮审计补洞：
+  //   · 不再按「1 小时内不检查」跳过 —— 手动彻底删除也能在软删失败后立刻触发，年龄不是安全性判据。
+  //   · indexHasStrict 同时看 root.map **和分片内容**：map 命中但片里没有 → 未知（拒绝清理），
+  //     map 未命中但分片里有（root 写成功/分片写失败）→ 在架。只有软删/恢复的 idx.save 失败
+  //     才会写 entry.blocked，此时 deep=true 全量核验；正常删除仍只花 root + 目标片两次读。
+  const onShelf = await indexHasStrict(store, id, { deep: entry.blocked === true });
+  if (onShelf === null) {
+    throw new Error('索引状态未知，暂时无法清理回收站；请先刷新书架触发索引自愈');
+  }
+  if (onShelf) {
+    await updateTrash(store, (t) => {
+      const i = t.books.findIndex((b) => b.id === id);
+      if (i < 0) return { dirty: false };
+      t.books.splice(i, 1);
+      return {};
+    });
+    return { entry: null, deleted: 0, done: true, remaining: 0, blocked: 'on-shelf' };
+  }
   let keys = Array.isArray(entry.purge) && entry.purge.length ? entry.purge : null;
   // 续扫游标（2026-10-06 审计 P2-1）：meta 已丢失且章节数超过单窗列取上限时，剩余章节靠
   // cursor 逐窗接着列。游标存在**条目字段**上而非塞进 purge 数组当哨兵 —— 哨兵会被当章 key
@@ -47,8 +68,10 @@ async function purgeOnce(store, id, maxDel = PURGE_BATCH) {
   if (!keys) {
     const meta = await readBook(store, id);
     if (meta) {
+      // meta 存在但章表不是数组 = 数据损坏，不能当成「没有章节」继续删 meta/正文。
+      if (!Array.isArray(meta.chapters)) throw new Error('回收站 meta 章表损坏，已停止清理');
       // 彻底删除要覆盖正文章节 + replace 遗留的孤儿章节，避免 R2 残留
-      keys = (meta.chapters || []).map((c) => c.key).concat(Array.isArray(meta.orphans) ? meta.orphans : []);
+      keys = meta.chapters.map((c) => c.key).concat(Array.isArray(meta.orphans) ? meta.orphans : []);
     } else {
       // meta 已丢失（手工删除/损坏）：不能空手交差——否则 text/<id>/ 下所有正文永久残留，
       // 而回收站条目却已被摘除，只能靠 diag 兜底。按前缀列全量回收（上限 50 页≈5 万章）
@@ -86,11 +109,15 @@ async function purgeOnce(store, id, maxDel = PURGE_BATCH) {
       if (i < 0) return { dirty: false, out: { gone: true } }; // 已被并发恢复摘走 → 放弃本次删除
       // purging 是占用标记（#145 P1-1）：done 摘条目时随条目消失 → 「条目在 ⇒ 可能在飞」与
       // 「条目不在 ⇒ 一定没在飞」一一对应，恢复侧判据不再有歧义。
-      if (nextCursor) t.books[i] = { ...t.books[i], purge: left, purgeCursor: nextCursor, purging: true };
+      // 占用标记先写**整窗 keys**，而不是 left（2026-12-03 复查 P2）：
+      // 若先缩到 left，随后这批 delete 失败/进程中断，本批 key 既不在盘上已删集合、
+      // 也不在 left → 下一轮不会重试，正文永久残留。先写 keys，删成功后再缩到 left；
+      // 中途崩了也只是下一轮把同一批 key 重删一次（delete 幂等）。
+      if (nextCursor) t.books[i] = { ...t.books[i], purge: keys, purgeCursor: nextCursor, purging: true };
       else {
         const { purgeCursor: _drop, ...rest } = t.books[i]; // 全部列完 → 丢弃游标（别留脏字段）
         void _drop;
-        t.books[i] = { ...rest, purge: left, purging: true };
+        t.books[i] = { ...rest, purge: keys, purging: true };
       }
       return { out: { gone: false } };
     },
@@ -98,7 +125,7 @@ async function purgeOnce(store, id, maxDel = PURGE_BATCH) {
     fresh
   );
   if (marked && marked.gone) return { entry: null, deleted: 0, done: true, remaining: 0 };
-  entry = { ...entry, purge: left };
+  entry = { ...entry, purge: keys };
   // 并发删除：子请求数不变，耗时从串行 N 次往返降为一批并发
   await Promise.all(batch.map((k) => store.delete(KEY.text(id, k))));
   let deleted = batch.length;
@@ -106,7 +133,20 @@ async function purgeOnce(store, id, maxDel = PURGE_BATCH) {
   // 「还有待清」= 本窗没删完（left 非空）**或** 还有没列到的章节（nextCursor 非空）。
   // 只看 left 会让「本窗恰好删完、后面还有 1 万章」被判成 done → 摘掉条目 → 正文永久残留。
   if (left.length || nextCursor) {
-    done = false; // 标记已写（purge: left / purgeCursor），下次续删
+    done = false; // 标记已写（purge: keys），删成功后再缩到 left
+    // 只有本窗 delete 全部成功才推进队列；写失败就抛，下一轮按整窗 keys 重删（幂等）。
+    await updateTrash(store, (t) => {
+      const i = t.books.findIndex((b) => b.id === id);
+      if (i < 0) return { dirty: false };
+      if (nextCursor) t.books[i] = { ...t.books[i], purge: left, purgeCursor: nextCursor, purging: true };
+      else {
+        const { purgeCursor: _drop, ...rest } = t.books[i];
+        void _drop;
+        t.books[i] = { ...rest, purge: left, purging: true };
+      }
+      return {};
+    });
+    entry = { ...entry, purge: left, ...(nextCursor ? { purgeCursor: nextCursor } : {}) };
   } else {
     done = true;
     await Promise.all([store.delete(KEY.raw(id)), store.delete(KEY.book(id)), store.delete(KEY.progress(id)), store.delete(KEY.st(id))]);

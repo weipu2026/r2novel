@@ -6,11 +6,15 @@
  */
 
 function indexEntryFromMeta(meta, extra = {}) {
+  const wc = Number(meta.wordCount);
+  const cc = Number(meta.chapterCount);
+  const cv = Number(meta.cleanVer);
+  const chapters = Array.isArray(meta.chapters) ? meta.chapters : [];
   return {
     id: meta.id,
     title: meta.title,
     author: meta.author,
-    tags: meta.tags || [],
+    tags: Array.isArray(meta.tags) ? meta.tags : [],
     pinned: !!meta.pinned,
     finished: !!meta.finished,
     // 阅读状态三态：true 已读完 / false 明确未读完 / undefined 走自动判定
@@ -18,9 +22,9 @@ function indexEntryFromMeta(meta, extra = {}) {
     // 星标＝私人收藏标记。与阅读状态（readDone）/ 完结（finished）互不相干，也镜像进 index，
     // 这样书架筛选不必逐本读 meta（与 pinned/finished 同一套「摘要即真相」策略）。
     star: !!meta.star,
-    chapterCount: meta.chapterCount || (meta.chapters || []).length,
-    wordCount: meta.wordCount || 0,
-    cleanVer: meta.cleanVer || 1,
+    chapterCount: Number.isFinite(cc) ? Math.max(0, Math.floor(cc)) : chapters.length,
+    wordCount: Number.isFinite(wc) ? Math.max(0, Math.floor(wc)) : 0,
+    cleanVer: Number.isInteger(cv) && cv > 0 ? cv : 1,
     createdAt: meta.createdAt,
     updatedAt: meta.updatedAt,
     ...extra,

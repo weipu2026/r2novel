@@ -1,5 +1,4 @@
 /* store.js — r2novel API 客户端（登录 + 书架/章节/进度） */
-const j = (r) => r.json().catch(() => ({}));
 
 /** 大请求体 gzip 压缩（慢链路上行提速 3~4 倍）：
  * body 统一先归一成字节再比较收益——字符串的 length 是「字符数」不是「字节数」，
@@ -33,7 +32,19 @@ export class ApiError extends Error {
 async function request(path, opts = {}) {
   const res = await fetch(path, { credentials: 'same-origin', ...opts });
   if (res.status === 401 && !path.startsWith('/api/login')) throw new ApiError(401, 'unauthorized');
-  const data = await j(res);
+  // 2026-12-03 复查 P2：旧实现 r.json().catch(() => ({})) 会把「200 + 非法 JSON」
+  // 吞成空对象，书架随即被当成空库并覆盖本地快照——看起来像整库丢失。
+  // 现在 2xx 解析失败必须抛错，让调用方保留旧书架/给出错误态；非 2xx 仍尽量读 error 字段。
+  let data = {};
+  const text = await res.text();
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      if (res.ok) throw new ApiError(res.status, '响应解析失败，请刷新重试');
+      data = {};
+    }
+  }
   if (!res.ok) throw new ApiError(res.status, data.error || ('HTTP ' + res.status));
   return data;
 }
@@ -513,8 +524,9 @@ export async function fetchChaptersAll(id, onProg, offlineSrc) {
     meta = await api.bookMeta(id);
   } catch (e) {
     if (e instanceof ApiError && e.status === 401) throw e;
-    // 服务端不可用（离线 / 未发布 404）→ 本地整本缓存的章表兜底
-    //（offline.getBook 的记录只带 bookId，补 id 供后续取章）
+    // 4xx 是「书不存在 / 已删除 / 更新中」的明确业务答案，绝不能拿本地缓存把已删书复活；
+    // 只有网络错误或 5xx（服务端暂时不可用）才允许离线兜底。
+    if (e instanceof ApiError && e.status < 500) throw e;
     const off = offBook ? await offBook() : null;
     if (!off) throw e;
     meta = { ...off, id };
@@ -564,8 +576,10 @@ export async function fetchChaptersAll(id, onProg, offlineSrc) {
           }
           if (e instanceof ApiError) netFails = 0; // 服务端有业务响应 → 链路是通的
           else if (++netFails >= NET_DOWN_AFTER) netDown = true;
-          // 单章失败 → 先看本地整本缓存里有没有这一章（离线导出的关键一步）
-          const off = offChapter ? await offChapter(key) : null;
+          // 4xx（已删除/更新中/权限）是明确业务答案，不能再用 IndexedDB 里的旧正文兜底；
+          // 只有网络错误/5xx 才允许读本地整本缓存。
+          const noLocal = e instanceof ApiError && e.status < 500;
+          const off = !noLocal && offChapter ? await offChapter(key) : null;
           if (off != null) {
             texts[idx] = off;
           } else {

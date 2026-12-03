@@ -264,6 +264,10 @@ async function apiPurgeOrphans(req, store) {
     return json({ error: `书库分片过多（${probe.shards} 片），本次无法在请求预算内完成清理，请稍后重试` }, 409);
   }
   const idx = await openIndex(store, probe.opts); // 全量：root + K 分片（root 那次读复用上面的探针）
+  if (Array.isArray(idx.incomplete) && idx.incomplete.length) {
+    // 分片读不全时 books 只是部分书架；把未读到的书当「非活书」会直接删掉它们的正文。
+    return json({ error: '索引分片不完整，残留清理暂不可用；请先刷新书架触发索引自愈' }, 503);
+  }
   const index = { books: idx.books };
   const trash = await readTrash(store);
   const live = new Set([...(index.books || []), ...(trash.books || [])].map((b) => b.id));
@@ -286,7 +290,22 @@ async function apiPurgeOrphans(req, store) {
     // parts[1] 带扩展名，须剥掉才能对上 live 集合（否则活书的 raw/progress 会被误判为非活书而放行）
     const id = parts[0] === 'text' ? parts[1] || '' : String(parts[1] || '').replace(/\.(txt|json)$/, '');
     if (!live.has(id)) {
-      toDelete.push(k); // 非活书伴生残留，无需回验
+      // 不在 index/trash 不等于无主：creating 草稿 / 半成品书本来就不进索引，但 meta 还在，
+      // 它的正文与原件必须保护。旧实现直接进 toDelete，会把无主草稿的 text/raw/progress
+      // 当残留删掉（第二轮审计复现：正文被删、meta 仍在）。
+      let meta;
+      if (metaCache.has(id)) meta = metaCache.get(id);
+      else {
+        if (used >= DIAG_VALIDATE_BUDGET) {
+          deferred.push(...ok.slice(i));
+          break;
+        }
+        used++;
+        meta = await readBook(store, id);
+        metaCache.set(id, meta);
+      }
+      if (meta) continue; // 有 meta 的无主书/草稿：保护，交给「无主书」流程处理
+      toDelete.push(k); // 真正没有 meta 的伴生残留
       continue;
     }
     if (parts[0] !== 'text') continue; // 活书的 raw/progress 拒删（原件/进度属该书）

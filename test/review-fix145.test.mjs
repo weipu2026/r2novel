@@ -607,8 +607,8 @@ test('P3-5 插章/改章的正文落盘都在 CAS 成功之后', () => {
   const pat = src.indexOf('async function apiPatchChapter(');
   const patBody = src.slice(pat, src.indexOf('\nasync function', pat + 10));
   const patCas = patBody.indexOf('const m = await mutateMeta(');
-  const patPut = patBody.indexOf('await store.putText(KEY.text(id, key), body.content)');
-  assert.ok(patCas > 0 && patPut > patCas, '改章正文必须 CAS 后才落盘');
+  const patPut = patBody.indexOf('await putIf(store, KEY.text(id, key), body.content, bodyEtag)');
+  assert.ok(patCas > 0 && patPut > patCas, '改章正文必须 CAS 后才带旧 ETag 条件落盘（并发同章不互相覆盖）');
 });
 
 test('P3-2 批量路径每本预扣 4（mutateMeta tries=2 最坏 4 子请求）+ tries 实参', () => {
@@ -621,11 +621,12 @@ test('P3-2 批量路径每本预扣 4（mutateMeta tries=2 最坏 4 子请求）
   assert.match(src.slice(t, t + 4800), /\}, null, 2\)/, 'tagsMerge 同样 tries=2');
 });
 
-test('P3-7 clientIp 取 xff 最后一段；brute 截断不淘汰锁定中的记录', () => {
+test('P3-7 clientIp 无 CF 头时统一 unknown（不信可伪造 xff）；brute 截断不淘汰锁定中的记录', () => {
   const src = routerSrc();
   const c = src.indexOf('function clientIp(req)');
   const cBody = src.slice(c, c + 700);
-  assert.match(cBody, /parts\[parts\.length - 1\]/, '必须取代理链最后一段（取整条 xff 让每种伪造组合都是新「IP」，爆破计数键形同虚设）');
+  assert.doesNotMatch(cBody, /x-forwarded-for/, '没有 CF-Connecting-IP 时不得信任可伪造的 xff（第二轮 P2）');
+  assert.match(cBody, /return 'unknown'/, '无 CF 头必须落到同一个限流桶');
   const n = src.indexOf('function normalizeBrute(');
   const nBody = src.slice(n, n + 900);
   assert.match(nBody, /\.filter\(\(\[, rec\]\) => \(rec\.until \|\| 0\) <= now\)/, '淘汰名单必须排除锁定中的记录（按 updatedAt 裁会把刚锁上的记录删掉 → 锁静默解除）');

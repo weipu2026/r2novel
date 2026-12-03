@@ -142,14 +142,9 @@ function b64urlDecode(s) {
 function clientIp(req) {
   const cf = req.headers.get('CF-Connecting-IP');
   if (cf) return cf; // 生产（CF 边缘）：真实客户端 IP，不可伪造
-  const xff = req.headers.get('x-forwarded-for');
-  if (xff) {
-    // dev / 自建反代：取**最后**一段。代理链上越靠后越是离服务端最近的一跳（自家反代
-    // 追加的），客户端预置的伪造段都在前面。仍可被完全控制 xff 的来源伪造，但比取整条
-    // 字符串（每种伪造组合都是一个新「IP」，爆破计数键形同虚设）门槛高得多（#145 P3-7）。
-    const parts = xff.split(',').map((s) => s.trim()).filter(Boolean);
-    if (parts.length) return parts[parts.length - 1];
-  }
+  // 没有 CF 头时不要相信 XFF：Worker 的 *.workers.dev 直连、自建反代和本地 dev server 都能被
+  // 客户端自带一个转发头，按它分桶等于让爆破计数键可无限伪造（第二轮 P2）。
+  // 统一落到同一个 key 是更严格的方向（限流变成全局限流），不会放过猜测。
   return 'unknown';
 }
 

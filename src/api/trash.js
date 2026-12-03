@@ -12,7 +12,7 @@ import { readBook } from '../store/book.js';
 import { indexEntryFromMeta } from '../store/entry.js';
 import { sweepTrashSafe, purgeOnce } from '../store/gc.js';
 import { openIndex } from '../store/open.js';
-import { updateTrash, readTrash, parseTrash } from '../store/shard.js';
+import { updateTrash, readTrash, parseTrash, markTrashBlocked, indexHasRoot } from '../store/shard.js';
 
 /* ---------------- 回收站 API ---------------- */
 
@@ -24,11 +24,15 @@ async function apiSoftDelete(store, id) {
   const b = idx.get(id);
   const meta = b ? null : await readBook(store, id);
   if (!b && !meta) return json({ error: '书不存在或已删除' }, 404);
-  // 只在架书才需要从索引摘除（半成品书本就不在索引，摘除无效果，跳过分片写）
-  if (b) {
-    idx.remove(id);
-    await idx.save({ bak: true });
+  // 单书索引读不到但 meta 已是 ready、root.map 仍指向它：典型是目标分片缺失/双坏。
+  // 此时不能把它当「未上架草稿」塞进回收站（索引条目还在，purge 的严格守卫也会拒绝清理，
+  // 最终变成既删不掉也恢复不了的卡死条目）。明确 503，让书架自愈先修索引。
+  if (!b && meta.status === 'ready' && (await indexHasRoot(store, id)) !== false) {
+    return json({ error: '索引状态异常，暂时无法删除；请先刷新书架触发自愈' }, 503);
   }
+  // 与 batchSoftDelete 同一写序（2026-12-03 复查 P1）：**trash 先写、索引后摘**。
+  // 反过来（索引先落）一旦 trash 写失败，书同时从书架和回收站消失，只能靠残留扫描找回。
+  // 现在失败时书仍在架、trash 多一条垃圾记录；过期清扫的 on-shelf 守卫会把它摘掉。
   // trash 走 CAS（见 updateTrash）：并发的两次软删不会互相覆盖（否则有本书会彻底消失）
   await updateTrash(store, (t) => {
     const i = t.books.findIndex((x) => x.id === id);
@@ -45,6 +49,18 @@ async function apiSoftDelete(store, id) {
     t.books.push({ ...(b || indexEntryFromMeta(meta)), deletedAt: Date.now() });
     return {};
   });
+  // 只在架书才需要从索引摘除（半成品书本就不在索引，摘除无效果，跳过分片写）
+  if (b) {
+    idx.remove(id);
+    try {
+      await idx.save({ bak: true });
+    } catch (e) {
+      // 半写：root 可能已摘、分片还留着（或反之）。打 blocked 让 purge 做全量严格核验，
+      // 避免过期清扫把仍在架的书删成幽灵；原错误照常返回给客户端。
+      await markTrashBlocked(store, id);
+      throw e;
+    }
+  }
   return json({ ok: true });
 }
 
@@ -62,7 +78,7 @@ async function apiTrashList(store, env, req) {
     id: b.id,
     title: b.title,
     author: b.author,
-    tags: b.tags || [],
+    tags: Array.isArray(b.tags) ? b.tags : [],
     chapterCount: b.chapterCount,
     wordCount: b.wordCount,
     deletedAt: b.deletedAt,
@@ -104,16 +120,23 @@ async function apiRestore(store, id) {
   if (meta.status !== 'ready') {
     return json({ error: '该书尚未发布，无法恢复；如不再需要请在回收站中彻底删除' }, 409);
   }
-  // 写序（P2-7）：**索引先落，trash 摘条目后落**。反过来的话 idx.save() 失败时书已经从 trash 摘掉、
-  // 又没进索引 → 书架与回收站同时看不到它（用户本意是「找回」，结果唯一记录也被删；meta/正文虽在，
-  // 只能走「检查残留」）。与 apiSoftDelete 的「索引先落」同一判据：让失败落在「trash 条目还在、可重试」
-  // 的一侧。
+  // 写序（P2-7）：**索引先落，trash 摘条目后落**——与软删相反（软删是 trash 先落）。
+  // 恢复的目标是「重新可见」：索引写失败时 trash 条目还在，可重试；反过来先摘条目再写索引，
+  // 索引失败就书架/回收站两头空（用户本意是找回，结果唯一记录也被删；meta/正文虽在，
+  // 只能走「检查残留」）。
   // append: id 来自回收站 ⇒ 索引里必定没有它（软删先摘索引后写 trash）→ 不必全量加载，只读 root + 末片；
-  // 原实现（single 缺书 → 全量加载）在 2 万本/40 片下是 1+K 个子请求，逼近 50 硬顶（P2-5）。
+  // 原实现（single 缺书 → 全量加载）在 1 万本/40 片下是 1+K 个子请求，逼近 50 硬顶（P2-5）。
   const idx = await openIndex(store, { single: id, append: true });
-  const { purge, deletedAt, ...rest } = entry;
+  const { purge, deletedAt, blocked: _blocked, ...rest } = entry;
   idx.upsert(id, { ...rest }); // 已在架（重复恢复）则原位覆盖，语义与 v1 的去重 push 一致
-  await idx.save({ bak: true });
+  try {
+    await idx.save({ bak: true });
+  } catch (e) {
+    // 恢复的半写：root/分片可能一处已写、一处没写。标记 blocked，purge 会全量核验；
+    // 客户端可重试恢复（幂等），期间不会把这本书删成幽灵。
+    await markTrashBlocked(store, id);
+    throw e;
+  }
   // 入口那次读的版本号带下来复用（pre）：冲突时 updateTrash 自己重读重放，不会多花一次读
   const marked = await updateTrash(
     store,
@@ -183,7 +206,9 @@ async function apiTrashClear(store) {
   if (!trash.books.length) return json({ ok: true, deleted: 0, remaining: 0 });
   const r = await purgeOnce(store, trash.books[0].id, PURGE_BATCH);
   // 剩余数自己算：purgeOnce 不再改调用方的副本（见其文档注释）→ done=true 即「这本已彻底删完、条目已摘」
-  const remaining = r.done ? trash.books.length - 1 : trash.books.length;
+  // done=false 时 remaining 至少报 1：purgeOnce 可能返回 remaining:0（本窗列完但游标未完），
+  // 旧实现直接给 0 会让前端 while(remaining>0) 当场收手，剩余正文永久残留。
+  const remaining = r.done ? Math.max(0, trash.books.length - 1) : Math.max(1, Number(r.remaining) || 0);
   return json({ ok: true, deleted: r.deleted, remaining });
 }
 

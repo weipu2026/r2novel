@@ -68,8 +68,8 @@ test('P1-5 全量打开时按「本批真正需要的片数」计费（大库不
   // 第四轮审计（P1-5 的二次修正）：退差只在「真的一本就够、不需要全量读」时成立。只要有目标 id
   // 不在 root.map 里，openIndex 就已经**全量读了 K 片**（开销真实发生）→ 必须按 1 + shardCount
   // 计费。否则剩余预算虚高，大库（K≥35）的写操作整批撞 50 子请求硬顶 → 整批 500。
-  assert.match(body, /const needAll = !looksRoot\(root\) \|\| !batch\.every\(\(id\) => Number\.isInteger\(root\.map\[id\]\)\);/,
-    'needAll 必须按「目标 id 是否全在 root.map」判定，且**先判 looksRoot**（root 深度坏时是 null，直接取 .map 会抛）');
+  assert.match(body, /const needAll = !looksRoot\(root\) \|\| !batch\.every\(\(id\) => Number\.isInteger\(root\.map\[id\]\) && root\.map\[id\] >= 0 && root\.map\[id\] < root\.shards\);/,
+    'needAll 必须按「目标 id 是否全在 root.map（且在合法片范围内）」判定，且**先判 looksRoot**');
   assert.match(body, /healthy\s*\?\s*needAll\s*\?\s*1 \+ h\.shardCount\s*:\s*1 \+ \(needShards\.size > 0 \? needShards\.size : 1\)\s*:\s*1 \+ h\.shardCount \+ 4/,
     '三档计费：健康+已全量读→按实际读过的片数；健康+只需部分→退差；自愈（root 深度坏）→ 4 + shardCount 全额（否则实测 53 > 50 越顶）');
 });
@@ -218,7 +218,7 @@ test('P2-3 reconcileIdx ② 不得在每片循环内全量物化 Object.keys(roo
     .filter((l) => !l.trim().startsWith('//') && !l.trim().startsWith('*') && !l.trim().startsWith('/*'))
     .join('\n');
   assert.ok(!/=\s*Object\.keys\(root\.map\)/.test(codeOnly) && !/of\s+Object\.keys\(root\.map\)/.test(codeOnly),
-    '循环体内仍把 Object.keys(root.map) 当值用 → O(K×N)（40 片/2 万本实测 135ms，超 Workers Free 10ms CPU 预算）');
+    '循环体内仍把 Object.keys(root.map) 当值用 → O(K×N)（40 片规模实测 135ms，超 Workers Free 10ms CPU 预算）');
   // R150：② 里加了「片号值域」守卫，判据从一行拆成「in 复查 → 取 dn → 摘除」三段。
   // 一条正则同时钉两件事：存在性仍是循环内用 in 复查（不缓存值）、摘除仍按片号相等判。
   assert.match(body, /if \(!\(id in root\.map\)\) continue;[\s\S]{0,1200}?if \(dn === n && !owner\.has\(id\)\)/,

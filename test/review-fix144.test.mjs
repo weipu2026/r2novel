@@ -138,8 +138,8 @@ test('P3 后端：进度迁移在 CAS 后 / 删章正文在 CAS 后 / tagsMerge 
   // 改成切到文件尾的 export（opdsCatalog 是该文件最后一个函数），加注释也不会再击穿。
   const oEnd = src.indexOf('\nexport {', o);
   const oBody = src.slice(o, oEnd > o ? oEnd : o + 6000);
-  assert.match(oBody, /\(b\.updatedAt \|\| b\.createdAt \|\| 0\) - \(a\.updatedAt \|\| a\.createdAt \|\| 0\)/,
-    'opds 排序比较器两侧口径必须一致');
+  assert.match(oBody, /safeTs\(b\) - safeTs\(a\)/,
+    'opds 排序比较器两侧口径必须一致（且异常时间戳要收敛成安全值）');
 });
 
 test('P3 前端：finishLogout 收敛阅读器 / exitBatchMode 不闪现 / placeSheet 防脱锚', () => {

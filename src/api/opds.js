@@ -12,7 +12,7 @@ import { bruteTry, bruteClear } from '../core/brute.js';
 import { KEY, KEY_IDX } from '../core/const.js';
 import { readBook } from '../store/book.js';
 import { openIndex } from '../store/open.js';
-import { looksRoot, readIndex } from '../store/shard.js';
+import { looksRoot, readIndex, indexHas } from '../store/shard.js';
 
 async function opdsAuth(req, env, store) {
   if (await verifyCookie(req, env)) return { ok: true };
@@ -118,8 +118,10 @@ async function* exportParts(meta, store) {
 async function opdsExport(req, env, store, id) {
   const auth = await opdsAuth(req, env, store);
   if (!auth.ok) return auth.status === 429 ? opdsLocked(auth.retryAfterMs) : opds401();
-  const meta = await readBook(store, id);
-  if (!meta || meta.status !== 'ready' || !Array.isArray(meta.chapters) || !meta.chapters.length) {
+  // 软删只摘索引、meta 仍是 ready（2026-12-03 复查 P2）：必须确认书仍在架，
+  // 否则知道 id 的人可在保留期内从 /export 把「已删除」的书整本拉走。
+  const [meta, onShelf] = await Promise.all([readBook(store, id), indexHas(store, id)]);
+  if (!onShelf || !meta || meta.status !== 'ready' || !Array.isArray(meta.chapters) || !meta.chapters.length) {
     return json({ error: '书不存在或不可下载' }, 404);
   }
   // Free 计划单请求 ≤50 子请求：整本流式导出逐章开 R2 流（1 章 = 1 子请求），
@@ -192,27 +194,41 @@ async function opdsCatalog(req, env, store) {
   }
 
   const index = probe ? await openIndex(store, { rootRaw: probe.text, rootEtag: probe.etag }) : await readIndex(store);
+  if (Array.isArray(index.incomplete) && index.incomplete.length) {
+    return json({ error: '索引分片不完整，OPDS 目录暂不可用；请刷新书架触发自愈' }, 503);
+  }
+  const safeTs = (b) => {
+    const n = Number(b && (b.updatedAt || b.createdAt));
+    // Date 的上限是 ±8.64e15 ms；再大的有限数会让 toISOString() 抛 RangeError，
+    // 历史索引里的脏时间戳不能把整个 feed 打成 500。
+    return Number.isFinite(n) && n > 0 && n <= 8640000000000000 ? n : Date.now();
+  };
+  const safeNum = (v) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0;
+  };
   // #144 P3：两侧口径必须一致 —— 旧写法 b 侧 updatedAt 优先、a 侧却 createdAt 优先，
   // 「a 从未更新、b 更新过」这类组合会排出与时间无关的伪序。降序（新在前）。
-  const books = (index.books || []).slice().sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
+  const books = (index.books || []).slice().sort((a, b) => safeTs(b) - safeTs(a));
   const slice = books.slice((page - 1) * OPDS_PAGE, page * OPDS_PAGE);
   const href = (n) => (n <= 1 ? '/opds' : `/opds?p=${n}`);
   const hasNext = page * OPDS_PAGE < books.length;
   // feed 级 updated 用内容的最新时间（而非当前时间）：固定值让阅读器按条件请求判断
   // 「feed 没变化」，避免每次拉取都被误判有更新而反复全量重拉
   // 用 reduce 而非 Math.max(...spread)：超大库（十万级）spread 会抛 RangeError（调用栈溢出）
-  const feedUpdated = books.length
-    ? books.reduce((mx, b) => Math.max(mx, b.updatedAt || b.createdAt || 0), 0)
-    : Date.now();
+  const feedUpdated = books.length ? books.reduce((mx, b) => Math.max(mx, safeTs(b)), 0) : Date.now();
   const entry = (b) => {
-    const ts = b.updatedAt || b.createdAt || Date.now();
+    const ts = safeTs(b);
     const author = b.author ? `      <author><name>${escXml(b.author)}</name></author>\n` : '';
-    const cats = (b.tags || []).map((t) => `      <category term="${escXml(t)}" label="${escXml(t)}"/>\n`).join('');
+    const tagsOfBook = Array.isArray(b.tags) ? b.tags : [];
+    const cats = tagsOfBook.map((t) => `      <category term="${escXml(t)}" label="${escXml(t)}"/>\n`).join('');
+    const cc = safeNum(b.chapterCount);
+    const wc = safeNum(b.wordCount);
     return `    <entry>
       <title>${escXml(b.title || '未命名')}</title>
       <id>urn:r2novel:book:${escXml(b.id)}</id>
       <updated>${new Date(ts).toISOString()}</updated>
-${author}${cats}      <summary>${b.chapterCount || 0} 章 · ${b.wordCount || 0} 字</summary>
+${author}${cats}      <summary>${cc} 章 · ${wc} 字</summary>
       <link rel="http://opds-spec.org/acquisition" href="/export/${encodeURIComponent(b.id)}.txt" type="text/plain" title="下载整本 TXT"/>
     </entry>`;
   };

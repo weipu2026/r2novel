@@ -52,7 +52,7 @@ function normalizeBrute(b) {
  * 原实现拿 bruteCheck 读到的旧快照整文件覆盖：N 个并发失败各自数到 1、互相覆盖，实际只记 1 次
  * —— 爆破预算被放大 N 倍（外部审计探针复现）。这里每轮重读最新状态，再叠自己这一次失败。
  * mutate(b) 就地改 b，返回 { out, dirty }：dirty=false 表示「无需写」（如本来就没有记录）。 */
-async function updateBrute(store, mutate, tries = 4) {
+async function updateBrute(store, mutate, tries = 4, strict = false) {
   for (let i = 0; i < tries; i++) {
     const cur = await getWithEtag(store, KEY.BRUTE);
     const b = normalizeBrute(cur && tryParseJson(cur.text));
@@ -62,13 +62,16 @@ async function updateBrute(store, mutate, tries = 4) {
     const w = await putIf(store, KEY.BRUTE, JSON.stringify(b), cur ? cur.etag : null);
     if (w.ok) return r.out;
   }
-  // 重试耗尽（极端抖动）：无条件写一次——limiter 的失效方向必须偏保守（宁可多记也不放过）
+  // 重试耗尽：最后再 CAS 一次，不再无条件覆盖并发方刚写的记录。失败方向按调用方区分：
+  //   · bruteTry（strict）必须 fail-closed —— 宁可这次登录 500，也不能让「没记上」变成多几次猜测；
+  //   · bruteClear 是成功后的清零，冲突就放弃，下一次登录自然会重试清零。
   const cur = await getWithEtag(store, KEY.BRUTE);
   const b = normalizeBrute(cur && tryParseJson(cur.text));
   const r = mutate(b);
-  // 耗尽路径同样守 dirty（2026-09-17 复查 F5）：并发对手可能刚清掉/改掉记录，
-  // 无条件写会把读—写间隙里别人写的内容整份吃掉（与 updateTrash 的守卫对称）。
-  if (r.dirty !== false) await store.putText(KEY.BRUTE, JSON.stringify(b));
+  if (r.dirty !== false) {
+    const w = await putIf(store, KEY.BRUTE, JSON.stringify(b), cur ? cur.etag : null);
+    if (!w.ok && strict) throw Object.assign(new Error('防爆破计数并发冲突'), { code: 'IDX_CONFLICT' });
+  }
   return r.out;
 }
 
@@ -107,7 +110,7 @@ async function bruteTry(req, env, store) {
     }
     b.ips[h] = rec;
     return { out: { locked: false } };
-  });
+  }, 4, true);
 }
 
 /** 登录成功：清掉该 IP 的失败记录（无记录则不写——成功登录是热路径，不白花一次写） */

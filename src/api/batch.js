@@ -9,7 +9,7 @@ import { TAG_MAX, BATCH_BOOKS_MAX } from '../../public/js/shared-const.js';
 import { readJsonBody, json, getWithEtag, tryParseJson, mutateMeta } from '../core/base.js';
 import { KEY_IDX } from '../core/const.js';
 import { openIndex } from '../store/open.js';
-import { isSafeId, safeStr, looksRoot, updateTrash, readIndex, probeIdxRoot, IDX_SHARD_CAP, isIdxConflict } from '../store/shard.js';
+import { isSafeId, safeStr, looksRoot, updateTrash, markTrashBlocked, readIndex, probeIdxRoot, IDX_SHARD_CAP, isIdxConflict } from '../store/shard.js';
 import { PRIVATE_CC, idxFingerprint, etagOf, ifNoneMatch, notModified, memoGet, memoSet, l2Get, l2Put } from './idx-cache.js';
 
 /* ---------------- 批量操作 / 标签治理（分片预算核账后裁剪，客户端按 deferred/remaining 续调） ---------------- */
@@ -71,7 +71,7 @@ async function apiBatchBooks(req, store) {
     //     回归用例钉的就是这个：片里有、map 缺，全量打开后由对账 ① 补回）→ 必须走全量；
     //   · 有值但不是整数（脏值）→ 同上也走全量。
     // 把 undefined 当「离架」会重新引入 P2-3 的静默跳过，故这里只看「值不是合法片号」。
-    if (looksRoot(root) && batch.every((id) => Number.isInteger(root.map[id]))) {
+    if (looksRoot(root) && batch.every((id) => Number.isInteger(root.map[id]) && root.map[id] >= 0 && root.map[id] < root.shards)) {
       return { root, raw, rootEtag, extra: 0, handle: null, rebuilt: false };
     }
     // 全量打开（rootRaw/rootEtag 复用上面那次读，省 1 读）：root 不可解析时顺带走 root.bak → 由分片重建。
@@ -92,7 +92,7 @@ async function apiBatchBooks(req, store) {
     const needShards = new Set();
     for (const id of batch) {
       const n = h.root.map[id];
-      if (Number.isInteger(n)) needShards.add(n);
+      if (Number.isInteger(n) && n >= 0 && n < h.root.shards) needShards.add(n);
     }
     const healthy = looksRoot(root);
     // ⚠️ 第四轮审计：健康 root 但**有目标 id 不在 map** 时，上面的 openIndex 走的是**全量**模式
@@ -101,7 +101,7 @@ async function apiBatchBooks(req, store) {
     // 「退差」只在**真的一本就够、不需要全量读**的场景才成立；既然已经全量读了，就必须按实际计费。
     // ⚠️ root **深度坏**（raw 解析失败）时 root 为 null → 直接 `root.map[id]` 抛 TypeError，
     // 整批 500。而这条路径正是「自愈轮」——最不能挂的地方。先判 looksRoot 再取 map。
-    const needAll = !looksRoot(root) || !batch.every((id) => Number.isInteger(root.map[id]));
+    const needAll = !looksRoot(root) || !batch.every((id) => Number.isInteger(root.map[id]) && root.map[id] >= 0 && root.map[id] < root.shards);
     const extra = healthy
       ? needAll
         ? 1 + h.shardCount
@@ -115,7 +115,16 @@ async function apiBatchBooks(req, store) {
     // 并把 retry:true 传给客户端，客户端再发一次拿到完全相同的盘面，无进展重试一次。
     return { root: h.root, raw: null, rootEtag: null, extra, handle: h, rebuilt: !looksRoot(root) && !bakOk };
   })();
-  const shardNoOf = (id) => (Number.isInteger(rootInfo.root.map[id]) ? rootInfo.root.map[id] : null);
+  if (Array.isArray(rootInfo.handle?.incomplete) && rootInfo.handle.incomplete.length) {
+    return json({ error: '索引分片不完整，批量操作暂不可用；请先刷新书架触发自愈' }, 503);
+  }
+  if (rootInfo.root && rootInfo.root.shards > IDX_SHARD_CAP) {
+    return json({ error: `书库分片过多（${rootInfo.root.shards} 片），批量操作暂不可用，请先缩减书库` }, 409);
+  }
+  const shardNoOf = (id) => {
+    const n = rootInfo.root.map[id];
+    return Number.isInteger(n) && n >= 0 && n < rootInfo.root.shards ? n : null;
+  };
   const budget = Math.max(0, 48 - rootInfo.extra); // 预扣掉的（自愈/全量读）不再给本批用
   const shardSet = new Set();
   const processed = [];
@@ -180,19 +189,19 @@ async function apiBatchBooks(req, store) {
     targets.map((id) =>
       mutateMeta(store, id, (meta) => {
         if (action === 'addTags') {
-          const set = new Set(meta.tags || []);
+          const set = new Set(Array.isArray(meta.tags) ? meta.tags : []);
           for (const t of tags) set.add(t);
           meta.tags = Array.from(set).slice(0, TAG_MAX);
         } else if (action === 'removeTags') {
           const rm = new Set(tags);
-          meta.tags = (meta.tags || []).filter((t) => !rm.has(t));
+          meta.tags = (Array.isArray(meta.tags) ? meta.tags : []).filter((t) => !rm.has(t));
         } else if (action === 'setTags') {
           meta.tags = tags;
         } else if (action === 'setFinished') {
           meta.finished = !!body.finished;
         }
         meta.updatedAt = now;
-        return { out: { tags: meta.tags || [], finished: !!meta.finished, updatedAt: meta.updatedAt } };
+        return { out: { tags: Array.isArray(meta.tags) ? meta.tags : [], finished: !!meta.finished, updatedAt: meta.updatedAt } };
       }, null, 2) // tries=2：批量路径的重试读/写要计入子请求预算（每本预算按 1 读 1 写预扣，
       // 3 次重试撞满会翻倍越顶；2 次在「宁可早失败」与预算安全之间取平衡，失效方向安全）
     )
@@ -263,7 +272,13 @@ async function batchSoftDelete(store, idx, targets) {
     return { dirty: n > 0 };
   });
   for (const id of targets) idx.remove(id);
-  await idx.save({ bak: true, replay: 1 }); // 同上：delete 的预算（5+3k）只预扣一次重放（R3）
+  try {
+    await idx.save({ bak: true, replay: 1 }); // 同上：delete 的预算（5+3k）只预扣一次重放（R3）
+  } catch (e) {
+    // 批量删的半写（root 已摘/分片仍留）：全部标 blocked，purge 会严格核验，避免幽灵。
+    await markTrashBlocked(store, targets);
+    throw e;
+  }
   return n;
 }
 
@@ -305,9 +320,13 @@ async function apiTagsList(store, req) {
 
   // 复用刚探到的那次 root 读（probe.opts 为 undefined 时说明读失败，交给 openIndex 自愈）
   const index = probe.opts ? await openIndex(store, probe.opts) : await readIndex(store);
+  if (Array.isArray(index.incomplete) && index.incomplete.length) {
+    return json({ error: '索引分片不完整，标签清单暂不可用；请刷新书架触发自愈' }, 503);
+  }
   const m = new Map();
   for (const b of index.books || []) {
-    for (const t of b.tags || []) m.set(t, (m.get(t) || 0) + 1);
+    const tagsOfBook = Array.isArray(b.tags) ? b.tags : [];
+    for (const t of tagsOfBook) m.set(t, (m.get(t) || 0) + 1);
   }
   const tags = Array.from(m.entries())
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'zh'))
@@ -340,6 +359,9 @@ async function apiTagsMerge(req, store) {
     return json({ error: `书库分片过多（${probe.shards} 片），标签合并超出单请求预算，请稍后重试` }, 409);
   }
   const idx = await openIndex(store, probe.opts);
+  if (Array.isArray(idx.incomplete) && idx.incomplete.length) {
+    return json({ error: '索引分片不完整，标签合并暂不可用；请刷新书架触发自愈' }, 503);
+  }
   // #145 P3-1：1+K+4 > 48 时连一本都装不下（每本 2 + 每脏片 2 的最低开销）→ updated 恒 0。
   // 原实现返回 ok+updated:0+remaining:N，前端零进展守卫每轮仍要白跑一次全库扫描。
   // 超限明确报错，让前端立刻停。
@@ -348,12 +370,15 @@ async function apiTagsMerge(req, store) {
   if (1 + idx.shardCount + 4 > 48) {
     return json({ error: `书库分片过多（${idx.shardCount} 片），标签合并超出单请求预算，请稍后重试` }, 409);
   }
-  const hit = idx.books.filter((b) => (b.tags || []).includes(from));
+  const hit = idx.books.filter((b) => Array.isArray(b.tags) && b.tags.includes(from));
   if (!hit.length) return json({ ok: true, updated: 0, remaining: 0 });
 
   // 分片版预算：已花 1+K（root+全部分片，标签命中必须全库扫）；
   // 每处理一本 +2（meta 读+写），每新增一个脏分片 +2（片写+bak）→ 1+K+2N+2k ≤ 48 贪心裁剪
-  const shardNoOf = (id) => (Number.isInteger(idx.root.map[id]) ? idx.root.map[id] : -1);
+  const shardNoOf = (id) => {
+    const n = idx.root.map[id];
+    return Number.isInteger(n) && n >= 0 && n < idx.root.shards ? n : -1;
+  };
   const shardSet = new Set();
   const targets = [];
   for (const b of hit) {
@@ -362,7 +387,7 @@ async function apiTagsMerge(req, store) {
     // 预算只算**本次实际要发的**请求：1（root 读）+ K（全片读——标签命中必须全库扫）+ 每本 2
     // （meta 读+写）+ 每脏片 2（片写+bak）。
     // ⚠️ **不预扣冲突重放开销**（2026-09-17 二次复查 R1，实测复现）：全量模式的重放要重读 root+K 片
-    // 再重写（≈2+K+2k），K 大时（2 万本/40 片）连 1 本都装不下 → 预留会让本端点**恒零进展**
+    // 再重写（≈2+K+2k），K 大时（1 万本/40 片）连 1 本都装不下 → 预留会让本端点**恒零进展**
     // （K≥20 时 updated 恒为 0，前端 guard<60 白跑 60 轮全库扫描，共 ~2460 子请求）。
     // 冲突改由 save({replay:false}) 抛给本端点 → 返回可续调响应（下面），前端循环重发即可。
     // #145 P3-2：同上 —— mutateMeta tries=2，每本最坏 4 个子请求（读+写败+读+写）而非 2。
@@ -378,7 +403,7 @@ async function apiTagsMerge(req, store) {
     targets.map((b) =>
       mutateMeta(store, b.id, (meta) => {
         const next = [];
-        for (const t of meta.tags || []) {
+        for (const t of Array.isArray(meta.tags) ? meta.tags : []) {
           if (t === from) {
             if (to && !next.includes(to)) next.push(to); // 改名/合并：落到目标标签（已存在则不重复）
             continue;

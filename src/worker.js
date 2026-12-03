@@ -97,8 +97,16 @@ export default {
       return await handleRequest(req, { ...env, serveStatic }, store);
     } catch (e) {
       console.error('[worker] 未捕获异常:', e && e.stack ? e.stack : e);
-      return new Response(JSON.stringify({ error: '服务器内部错误' }), {
-        status: 500,
+      // 数据完整性类错误要 fail-closed 且可被前端识别，而不是一律 500：
+      // 截断/缺失/回收站损坏时「拒绝写」比「按空表继续」安全得多。
+      const code = e && e.code;
+      const status = code === 'IDX_TOO_MANY' ? 409
+        : code === 'IDX_INCOMPLETE' || code === 'IDX_LIST_TRUNCATED' || code === 'TRASH_CORRUPT' ? 503
+        : 500;
+      return new Response(JSON.stringify({
+        error: status === 500 ? '服务器内部错误' : (e && e.message) || '数据完整性校验失败',
+      }), {
+        status,
         headers: { 'content-type': 'application/json' },
       });
     }

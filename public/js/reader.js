@@ -15,6 +15,9 @@ const THEMES = [
 ];
 
 const TOC_PAGE = 50; // 目录分页（移动抽屉 / 桌面侧栏各自独立）
+let tocQuery = ''; // 移动抽屉搜索词；空串＝正常分页目录
+let progressRaf = 0; // 章内滚动时合并进度线重绘
+let progressPaintKey = ''; // 只在章号/总章数变化时更新文本与 aria，滚动只改填充宽度
 
 const state = {
   book: null,
@@ -26,6 +29,9 @@ const state = {
   dirty: false,
   lastSave: 0,
   failedIdx: null, // 加载失败的章（下标）：失败章不算「读到」，切后台/滚动不得把进度写过去
+  renderPending: false, // 正在取正文/替换 DOM：此时 art 里的加载占位不算正文，比例不可测
+  renderRestoring: false, // 已替换 DOM、正在 rAF 恢复滚动位置：恢复前滚动值仍是 0
+  renderSeq: 0, // 渲染令牌：迟到的旧渲染不得清掉新渲染的 pending
   pref: { ...defaultPref(), ...local.getPref() },
 };
 
@@ -41,6 +47,7 @@ let els = {};
 let onNav = null;
 let onExpire = null; // 会话过期收敛回调（app.js 注入）—— reader 不 import app.js（避免环依赖）
 let onShowView = null; // 视图切换出口（app.js 注入，P1-4）—— 同上，避免环依赖
+let onOpened = null; // 阅读页已经揭出（app.js 注入）：系统返回键要立刻有历史层可消费
 const mqDesktop = () => matchMedia('(min-width: 900px)').matches;
 
 let flushBound = false;
@@ -72,7 +79,7 @@ function sessionExpired() {
   if (onExpire) onExpire();
 }
 
-export function bindReader(root, navCb) {
+export function bindReader(root, navCb, openedCb = null) {
   els = {
     root,
     topTitle: root.querySelector('#readTopTitle'),
@@ -88,9 +95,16 @@ export function bindReader(root, navCb) {
     drawerList: root.querySelector('#tocList'),
     tocTitle: root.querySelector('#tocTitle'),
     tocMore: root.querySelector('#tocMore'),
+    tocSearch: root.querySelector('#tocSearch'),
     tip: root.querySelector('#readTip'),
     prog: root.querySelector('#readProg'),
     progFill: root.querySelector('#readProgFill'),
+    readPos: root.querySelector('#readPos'),
+    more: root.querySelector('#readMore'),
+    moreBtn: root.querySelector('#readMoreBtn'),
+    offlineDownloadLabel: root.querySelector('#offlineDownloadLabel'),
+    offlineState: root.querySelector('#offlineState'),
+    offlineDelete: root.querySelector('#offlineDelete'),
     btnPrev: root.querySelector('[data-act="prev"]'),
     btnNext: root.querySelector('[data-act="next"]'),
     prefPanel: root.querySelector('#prefPanel'),
@@ -101,6 +115,7 @@ export function bindReader(root, navCb) {
     ppThemes: root.querySelector('#ppThemes'),
   };
   onNav = navCb;
+  onOpened = typeof openedCb === 'function' ? openedCb : null;
   root.addEventListener('click', (e) => {
     const th = e.target.closest('[data-th]');
     if (th) {
@@ -108,7 +123,11 @@ export function bindReader(root, navCb) {
       return;
     }
     const btn = e.target.closest('[data-act]');
-    if (!btn) return;
+    if (!btn) {
+      // 点正文/工具栏空白处：把「更多」也收起（设置面板与目录另有处理）
+      closeMore();
+      return;
+    }
     const act = btn.dataset.act;
     if (act === 'prev') goto(state.cur - 1);
     else if (act === 'next') goto(state.cur + 1);
@@ -116,6 +135,8 @@ export function bindReader(root, navCb) {
     else if (act === 'tocClose') closeToc();
     else if (act === 'back') {
       closeToc();
+      closePref();
+      closeMore();
       // 出口落盘：滚动保存是 8s 节流，而 onNav 立刻 closeReader（清掉 state.book）→ 之后所有
       // 写入路径失效。少这一次保存，丢的不是「8 秒的滚动量」，而是**最后一次节流保存之后的
       // 全部位置**：翻到新章后 8 秒内滚到 90% 就点返回，云端仍是「本章 0%」。
@@ -126,10 +147,10 @@ export function bindReader(root, navCb) {
     }
     else if (act === 'pref') togglePref();
     else if (act === 'prefClose') closePref();
-    else if (act === 'fontUp') setFont(1);
-    else if (act === 'fontDown') setFont(-1);
-    else if (act === 'download') downloadCurrent();
-    else if (act === 'export') exportCurrentText();
+    else if (act === 'more') toggleMore();
+    else if (act === 'download') { closeMore(); downloadCurrent(); }
+    else if (act === 'offlineDelete') { closeMore(); deleteOffline(); }
+    else if (act === 'export') { closeMore(); exportCurrentText(); }
   });
   // 桌面侧栏
   root.querySelector('#sideClose').addEventListener('click', () => collapseSide());
@@ -144,17 +165,40 @@ export function bindReader(root, navCb) {
     fillToc(els.drawerList, state.toc.draw);
     els.tocMore.classList.toggle('hidden', state.chapters.length <= state.toc.draw);
   });
-  // 设置面板滑杆：拖动实时预览（值域与钳制在 setFontSize/setLineHeight 内）
-  if (els.ppFsRange) els.ppFsRange.addEventListener('input', () => setFontSize(els.ppFsRange.value));
-  if (els.ppLhRange) els.ppLhRange.addEventListener('input', () => setLineHeight(els.ppLhRange.value));
+  // 目录搜索：章名过滤与「第 N 章」跳转都只查内存里的章表，不发请求。
+  if (els.tocSearch) {
+    els.tocSearch.addEventListener('input', () => {
+      tocQuery = els.tocSearch.value.trim();
+      renderDrawerToc();
+    });
+    els.tocSearch.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter') return;
+      const first = els.drawerList.querySelector('.toc-item');
+      if (!first) return;
+      e.preventDefault();
+      first.click();
+    });
+  }
+  // 设置面板滑杆：拖动实时预览（值域与钳制在 setFontSize/setLineHeight 内）。
+  // 拖动期间锁定同一个章内比例：每个 input 都重新取 curRatio 的话，上一次重排尚未恢复
+  // 滚动位置，锚点会逐帧漂移，最后落点越来越偏。
+  if (els.ppFsRange) {
+    bindRangeAnchor(els.ppFsRange);
+    els.ppFsRange.addEventListener('input', () => setFontSize(els.ppFsRange.value));
+  }
+  if (els.ppLhRange) {
+    bindRangeAnchor(els.ppLhRange);
+    els.ppLhRange.addEventListener('input', () => setLineHeight(els.ppLhRange.value));
+  }
   bindProgLine();
-  // 点正文：只用于关掉设置浮层。
+  // 点正文：只用于关掉设置浮层 / 更多菜单。
   // 工具栏已改为常驻，不再轻点隐藏/唤出——原实现把 fixed 工具栏 translateY 滑出屏幕，
   // 但正文区 #readScroll 的 top/bottom 是写死的，滑走后上下反而露出与正文不同色的两条
   // 底带，正文区一点没变大：视觉脏、纯亏。详见 css 里 .read-top/.read-bar 处注释。
   els.scroll.addEventListener('click', (e) => {
     // 点到交互元素（按钮/输入框/选择区）不算「轻点正文」
     if (e.target.closest && e.target.closest('button, a, input, textarea, select, .ch-retry')) return;
+    closeMore();
     if (!els.prefPanel.classList.contains('hidden') || !els.drawer.classList.contains('hidden')) {
       closePref();
     }
@@ -195,6 +239,9 @@ export function closeReader() {
   state.chapters = [];
   state.cur = 0;
   state.failedIdx = null;
+  state.renderPending = false;
+  state.renderRestoring = false;
+  state.renderSeq++;
   state.cache.clear();
   state.inflight.clear();
   state.lastSave = 0;
@@ -207,6 +254,12 @@ export function closeReader() {
   // 目录（共享设备上的隐私残留，与 #144 P3 同一类问题）。
   closePref();
   closeToc();
+  closeMore();
+  tocQuery = '';
+  typographyAnchor = null;
+  if (els.tocSearch) els.tocSearch.value = '';
+  if (progressRaf) { cancelAnimationFrame(progressRaf); progressRaf = 0; }
+  setOfflineState(false);
   if (els.drawerList) els.drawerList.innerHTML = '';
   if (els.sideList) els.sideList.innerHTML = '';
   if (els.topTitle) els.topTitle.textContent = '';
@@ -252,7 +305,10 @@ export async function openBook(id) {
   let ch = 0;
   let ratio = 0;
   const lp = local.getProg(id);
-  if (lp && lp.updatedAt && Number.isFinite(lp.ch)) {
+  const localAt = Number(lp && (lp.baseAt ?? lp.updatedAt)) || 0;
+  // baseAt 可以是 0（服务端确认「没有进度」），不能用 `localAt` 的真值性判断本地有没有进度：
+  // 离线读完第一章后 baseAt=0 是合法状态，漏掉它会让服务端空进度把本地位置盖回第 1 章 0%。
+  if (lp && Number.isFinite(Number(lp.ch)) && (Number(lp.ch) > 0 || Number(lp.ratio) > 0)) {
     ch = clampCh((lp.ch || 1) - 1);
     ratio = lp.ratio || 0;
   }
@@ -263,10 +319,18 @@ export async function openBook(id) {
   const sp = await progP;
   if (seq !== openSeq) return; // 进度请求等待期间已切书/已关闭：整次打开作废（state 尚未落，无需清理）
   // 语义单点：读失败 → failed 基线（known:false）；读到（哪怕只是 EMPTY_PROG）→ known 基线
-  progBase = sp ? progBaseline(id, sp) : { id, at: 0, known: false, failed: true };
-  if (sp && sp.updatedAt && Number.isFinite(sp.ch) && (!lp || sp.updatedAt > (lp.updatedAt || 0))) {
+  if (sp) progBases.set(id, progBaseline(id, sp));
+  else progBases.set(id, { id, at: 0, known: false, failed: true });
+  if (sp && sp.updatedAt && Number.isFinite(sp.ch) && sp.updatedAt > localAt) {
     ch = clampCh((sp.ch || 1) - 1);
     ratio = sp.ratio || 0;
+    // 把服务端时间写进本地镜像：下次比较在同一个时间轴上，不再拿客户端时钟去比服务端时间。
+    local.setProg(id, {
+      ch: sp.ch || 1,
+      ratio: sp.ratio || 0,
+      updatedAt: Number(sp.updatedAt),
+      baseAt: Number(sp.updatedAt),
+    });
   }
 
   state.book = meta;
@@ -275,7 +339,13 @@ export async function openBook(id) {
   state.inflight.clear();
   state.cur = ch;
   state.failedIdx = null;
+  state.renderPending = false;
+  state.renderRestoring = false;
+  state.renderSeq++;
   state.toc = { draw: TOC_PAGE, side: TOC_PAGE };
+  tocQuery = '';
+  typographyAnchor = null;
+  if (els.tocSearch) els.tocSearch.value = '';
 
   els.topTitle.textContent = meta.title;
   els.sideTitle.textContent = meta.title;
@@ -288,12 +358,22 @@ export async function openBook(id) {
   // 视图只由宿主一处控制（P1-4）：裸 remove('hidden') 不会给别的视图补 hidden
   if (onShowView) onShowView('read');
   else els.root.classList.remove('hidden');
+  // 阅读页一旦可见就压历史层：不能等 renderChapter 的 network 往返完成——
+  // 弱网下这几秒按系统返回键会直接退出 PWA（P0 时序缺口）。
+  if (onOpened) {
+    try {
+      onOpened(id);
+    } catch {
+      /* 历史层失败不能阻断开书；app.js 的 openRead 仍会在成功后补一次 */
+    }
+  }
   renderDrawerToc();
   if (desktop) {
     renderSideToc();
     requestAnimationFrame(() => scrollSideCur());
   }
   applyPref();
+  refreshOfflineState(id).catch(() => {}); // 状态晚到不阻塞正文；换书/登出由函数内 id 守卫丢弃
   await renderChapter(ch, ratio);
 }
 
@@ -304,8 +384,11 @@ async function renderChapter(idx, restoreRatio) {
   const book = state.book;
   if (!book) return; // 已被 closeReader 关闭：迟到的渲染请求直接作废
   if (idx < 0 || idx >= state.chapters.length) return;
+  const renderToken = ++state.renderSeq;
   state.cur = idx;
   state.failedIdx = null; // 新一次渲染先按「会成功」处理，失败路径再标记
+  state.renderPending = true;
+  state.renderRestoring = false;
   updateProgressLine(); // 章号此刻已定，成功/失败两路都该反映当前位置
   els.art.innerHTML = '';
   const ch = state.chapters[idx];
@@ -330,13 +413,17 @@ async function renderChapter(idx, restoreRatio) {
       // 成功。收敛放这里 = 三个调用方一次全覆盖（重复触发由 sessionExpired 幂等去重）；throw 保留，
       // 供 goto/日志继续拿得到 401 这个事实。
       sessionExpired();
+      if (state.book === book && state.cur === idx && state.renderSeq === renderToken) {
+        state.renderPending = false;
+      }
       throw e;
     }
     // 等待期间用户已翻到别的章 / 换了书：本次失败作废（否则重试提示会盖在新章正文上）
-    if (state.book !== book || state.cur !== idx) return;
+    if (state.book !== book || state.cur !== idx || state.renderSeq !== renderToken) return;
     // 失败章标记：saveProgress 见到「当前章＝失败章」一律跳过——否则切后台会把
     // 进度写成「读到该章 0%」，覆盖掉此前的真实位置（跨设备继续阅读会跳错章）
     state.failedIdx = idx;
+    state.renderPending = false; // 占位/重试提示都不是正文，比例不可测
     // 网络失败且无离线缓存：给出可点的重试入口（文案与行为对齐）
     const retry = document.createElement('p');
     retry.className = 'ch-retry';
@@ -351,23 +438,28 @@ async function renderChapter(idx, restoreRatio) {
   // 加载是异步的：若等待期间用户已翻到别的章（快速连点「下一章」/目录连点），
   // 本次结果直接作废——否则会出现「显示的是旧章正文，而 state.cur 与随后落盘的
   // 进度却记的是新章」，既错位又会把云端进度写坏。
-  if (state.book !== book || state.cur !== idx) return;
+  if (state.book !== book || state.cur !== idx || state.renderSeq !== renderToken) return;
   const docFrag = renderParas(text, els.art, makeChHead(idx));
   els.art.replaceChildren(docFrag);
+  state.renderPending = false;
   // 翻章淡入：消除内容瞬间替换的生硬感（重排触发重播动画；系统减动效时 CSS 侧自动关闭）
   els.art.classList.remove('fade-in');
   void els.art.offsetWidth;
   els.art.classList.add('fade-in');
   els.scroll.scrollTop = 0;
+  paintProgress(idx, 0);
   if (restoreRatio && restoreRatio > 0) {
     // 恢复滚动到目标比例后再存进度：若在此处（滚动位置仍是 0）就保存，
     // 会把云端进度比例覆盖成 0（章节号对、比例丢——跨设备继续阅读会跳回章首）
+    state.renderRestoring = true;
     requestAnimationFrame(() => {
       // 迟到帧守卫（L11）：后台标签页会暂停 rAF，切回时这一帧可能落在用户已翻过去的新章上，
       // 把新章的滚动位置按旧章的 restoreRatio 拽走。判据与渲染守卫一致（书 + 章）。
-      if (state.book !== book || state.cur !== idx) return;
+      if (state.book !== book || state.cur !== idx || state.renderSeq !== renderToken) return;
       const el = els.scroll;
       el.scrollTop = restoreRatio * (el.scrollHeight - el.clientHeight) || 0;
+      state.renderRestoring = false;
+      paintProgress(idx, restoreRatio);
       saveProgress();
     });
   } else {
@@ -437,17 +529,41 @@ async function loadChapter(idx) {
  * 手机底栏按钮位已满，故不加按钮：细线同时承担「看进度」与「跳章」。
  * 防误触（2026-09-30）：轻点只预览「第 N 章 · 再点跳转」，CONFIRM_MS 内再点才跳；
  * 拖动维持松手即跳。拖动中只更新浮标文案，松手才真正 goto——拖动不触发渲染，长书也不卡。 */
-function updateProgressLine() {
+function paintProgress(idx, ratio = 0) {
   const n = state.chapters.length || 1;
-  const i = Math.min(state.cur, n - 1);
-  if (els.progFill) els.progFill.style.width = Math.max(0.6, ((i + 1) / n) * 100) + '%';
-  if (els.prog) {
-    els.prog.setAttribute('aria-valuemax', String(n));
-    els.prog.setAttribute('aria-valuenow', String(i + 1));
-    // 纯数字在 progressbar 上只会被念成「62%」；章号才是读者关心的信息
-    els.prog.setAttribute('aria-valuetext', '第 ' + (i + 1) + ' / ' + n + ' 章');
+  const i = Math.max(0, Math.min(idx, n - 1));
+  const r = Number.isFinite(ratio) ? Math.min(1, Math.max(0, ratio)) : 0;
+  if (els.progFill) els.progFill.style.width = Math.max(0.6, ((i + r) / n) * 100) + '%';
+  const key = (i + 1) + '/' + n;
+  if (key !== progressPaintKey) {
+    progressPaintKey = key;
+    if (els.prog) {
+      els.prog.setAttribute('aria-valuemax', String(n));
+      els.prog.setAttribute('aria-valuenow', String(i + 1));
+      // 纯数字在 progressbar 上只会被念成「62%」；章号才是读者关心的信息
+      els.prog.setAttribute('aria-valuetext', '第 ' + (i + 1) + ' / ' + n + ' 章');
+    }
+    if (els.readPos) {
+      els.readPos.textContent = '第 ' + (i + 1) + '/' + n + ' 章';
+      els.readPos.setAttribute('aria-label', '打开目录，当前第 ' + (i + 1) + ' / ' + n + ' 章');
+    }
   }
-  syncStepBtns(i, state.chapters.length); // #147 B：翻页按钮的「到头」状态跟章号一起更新
+}
+
+function updateProgressLine(ratio = 0) {
+  paintProgress(state.cur, ratio);
+  syncStepBtns(state.cur, state.chapters.length); // #147 B：翻页按钮的「到头」状态跟章号一起更新
+}
+
+/** 章内滚动时只重绘细线：rAF 合并逐帧 scroll，读一次布局，不写盘。 */
+function scheduleProgressVisual() {
+  if (!state.book || progressRaf) return;
+  progressRaf = requestAnimationFrame(() => {
+    progressRaf = 0;
+    if (!state.book) return;
+    const ratio = curRatio();
+    if (ratio !== null) paintProgress(state.cur, ratio);
+  });
 }
 
 /* #147 B：首/末章的翻页按钮必须看得出「到头了」。
@@ -594,12 +710,12 @@ function renderParas(text, target, head) {
 }
 
 /* ---------- 目录（移动抽屉 + 桌面侧栏共用渲染） ---------- */
-function buildTocItem(i) {
+function buildTocItem(i, label) {
   const c = state.chapters[i];
   const b = document.createElement('button');
   b.type = 'button';
   b.className = 'toc-item' + (i === state.cur ? ' cur' : '') + (i < state.cur ? ' read' : '');
-  b.textContent = c.title;
+  b.textContent = label || c.title;
   b.dataset.idx = String(i);
   b.addEventListener('click', () => {
     const fromSide = !!(b.closest && b.closest('#readSide'));
@@ -607,6 +723,50 @@ function buildTocItem(i) {
     goto(i);
   });
   return b;
+}
+
+function tocEmpty(text) {
+  const li = document.createElement('li');
+  li.className = 'toc-empty';
+  li.textContent = text;
+  return li;
+}
+
+/** 目录搜索：纯数字/“第 N 章”直接给跳转结果，其余按章名过滤（只查内存，最多 80 条）。 */
+function renderTocSearch(q) {
+  const ul = els.drawerList;
+  ul.innerHTML = '';
+  ul.scrollTop = 0;
+  const len = state.chapters.length;
+  const jump = /^第?\s*(\d+)\s*章?$/.exec(q);
+  if (jump) {
+    const n = Number(jump[1]);
+    if (n >= 1 && n <= len) {
+      const li = document.createElement('li');
+      li.dataset.idx = String(n - 1);
+      const title = state.chapters[n - 1].title || `第 ${n} 章`;
+      li.appendChild(buildTocItem(n - 1, `第 ${n} 章 · ${title}`));
+      ul.appendChild(li);
+    } else {
+      ul.appendChild(tocEmpty(`没有第 ${n} 章（共 ${len} 章）`));
+    }
+    els.tocMore.classList.add('hidden');
+    return;
+  }
+  const needle = q.toLowerCase();
+  let hits = 0;
+  for (let i = 0; i < len && hits < 80; i++) {
+    if ((state.chapters[i].title || '').toLowerCase().includes(needle)) {
+      const li = document.createElement('li');
+      li.dataset.idx = String(i);
+      const title = state.chapters[i].title || `第 ${i + 1} 章`;
+      li.appendChild(buildTocItem(i, `第 ${i + 1} 章 · ${title}`));
+      ul.appendChild(li);
+      hits++;
+    }
+  }
+  if (!hits) ul.appendChild(tocEmpty(`没有找到包含“${q}”的章节`));
+  els.tocMore.classList.add('hidden');
 }
 
 /** 增量渲染目录到 until（从已有列表末尾续接） */
@@ -625,9 +785,13 @@ function fillToc(ul, until) {
 function renderDrawerToc() {
   // 已加载量只增不减：重开抽屉保留「加载更多」进度，只需保证当前章可见
   state.toc.draw = Math.max(state.toc.draw, TOC_PAGE, state.cur + 1);
+  els.tocTitle.textContent = state.book.title;
+  if (tocQuery) {
+    renderTocSearch(tocQuery);
+    return;
+  }
   els.drawerList.innerHTML = '';
   fillToc(els.drawerList, state.toc.draw);
-  els.tocTitle.textContent = state.book.title;
   els.tocMore.classList.toggle('hidden', state.chapters.length <= state.toc.draw);
 }
 
@@ -643,9 +807,11 @@ function markCur() {
   for (const ul of [els.drawerList, els.sideList]) {
     if (!ul) continue;
     for (const li of ul.children) {
-      const i = Number(li.firstChild.dataset.idx);
-      li.firstChild.classList.toggle('cur', i === state.cur);
-      li.firstChild.classList.toggle('read', i < state.cur);
+      const item = li.firstElementChild;
+      if (!item || !item.dataset || item.dataset.idx === undefined) continue;
+      const i = Number(item.dataset.idx);
+      item.classList.toggle('cur', i === state.cur);
+      item.classList.toggle('read', i < state.cur);
     }
   }
 }
@@ -658,6 +824,9 @@ function scrollSideCur() {
 
 function openToc() {
   closePref();
+  closeMore();
+  tocQuery = '';
+  if (els.tocSearch) els.tocSearch.value = '';
   renderDrawerToc();
   const list = els.drawerList;
   list.scrollTop = 0;
@@ -690,6 +859,7 @@ function expandSide() {
 
 /* ---------- 字号 / 行距 / 背景 ---------- */
 let appliedTheme = null; // 主题未变时跳过重建偏好面板
+let typographyAnchor = null; // 滑杆拖动期间锁定的章内比例（见 bindRangeAnchor）
 function applyPref() {
   const root = els.root;
   const th = THEMES.find((t) => t.key === state.pref.theme) || THEMES[0];
@@ -718,24 +888,52 @@ function applyPref() {
 
 const FS_MIN = 10, FS_MAX = 30, LH_MIN = 1.5, LH_MAX = 2.6;
 
-function setFont(d) {
-  state.pref.fs = Math.min(FS_MAX, Math.max(FS_MIN, state.pref.fs + d));
+/** 字号/行距改变会重排全文；scrollTop 是像素，不是文字位置。
+ *  改前记下章内比例，下一帧按新高度恢复，读者视线仍停在原来那段。 */
+function restoreReadingAnchor(ratio) {
+  if (ratio === null || ratio === undefined) return;
+  const idx = state.cur;
+  requestAnimationFrame(() => {
+    if (!state.book || state.cur !== idx) return;
+    const el = els.scroll;
+    const max = el.scrollHeight - el.clientHeight;
+    if (max > 0) el.scrollTop = Math.min(1, Math.max(0, ratio)) * max;
+    paintProgress(idx, ratio);
+  });
+}
+
+function applyTypography(mutator) {
+  const anchor = typographyAnchor !== null ? typographyAnchor : curRatio();
+  mutator();
   savePref();
   applyPref();
+  restoreReadingAnchor(anchor);
+}
+
+/** 滑杆按住期间锁定同一锚点：每个 input 都重取 curRatio 会在上一帧尚未恢复时逐帧漂移。 */
+function bindRangeAnchor(el) {
+  if (!el) return;
+  const begin = () => { typographyAnchor = curRatio(); };
+  const end = () => { typographyAnchor = null; };
+  el.addEventListener('pointerdown', begin);
+  el.addEventListener('focus', begin);
+  el.addEventListener('pointerup', end);
+  el.addEventListener('pointercancel', end);
+  el.addEventListener('blur', end);
 }
 
 /** 滑杆直接设定（设置面板拖动实时预览） */
 function setFontSize(v) {
-  state.pref.fs = Math.min(FS_MAX, Math.max(FS_MIN, Math.round(Number(v) || state.pref.fs)));
-  savePref();
-  applyPref();
+  applyTypography(() => {
+    state.pref.fs = Math.min(FS_MAX, Math.max(FS_MIN, Math.round(Number(v) || state.pref.fs)));
+  });
 }
 function setLineHeight(v) {
   const n = Number(v);
   if (!Number.isFinite(n)) return;
-  state.pref.lh = Math.round(Math.min(LH_MAX, Math.max(LH_MIN, n)) * 100) / 100;
-  savePref();
-  applyPref();
+  applyTypography(() => {
+    state.pref.lh = Math.round(Math.min(LH_MAX, Math.max(LH_MIN, n)) * 100) / 100;
+  });
 }
 
 function setTheme(key) {
@@ -767,6 +965,7 @@ function togglePref() {
   const panel = els.prefPanel;
   if (!panel) return;
   if (panel.classList.contains('hidden')) {
+    closeMore();
     renderPrefPanel();
     panel.classList.remove('hidden');
   } else {
@@ -776,6 +975,79 @@ function togglePref() {
 
 function closePref() {
   if (els.prefPanel) els.prefPanel.classList.add('hidden');
+  typographyAnchor = null; // 面板收起后不再沿用上一轮的拖动锚点
+}
+
+/* ---------- 阅读页「更多」：离线 / 导出等低频动作 ---------- */
+function toggleMore() {
+  if (!els.more) return;
+  if (els.more.classList.contains('hidden')) {
+    closePref();
+    closeToc();
+    els.more.classList.remove('hidden');
+    if (els.moreBtn) els.moreBtn.setAttribute('aria-expanded', 'true');
+  } else {
+    closeMore();
+  }
+}
+
+function closeMore() {
+  if (els.more) els.more.classList.add('hidden');
+  if (els.moreBtn) els.moreBtn.setAttribute('aria-expanded', 'false');
+}
+
+/** 系统返回键的第一层消费：关掉当前浮层，返回 true 表示这次返回不该退出阅读器。 */
+export function closeTopLayer() {
+  if (els.more && !els.more.classList.contains('hidden')) { closeMore(); return true; }
+  if (els.prefPanel && !els.prefPanel.classList.contains('hidden')) { closePref(); return true; }
+  if (els.drawer && !els.drawer.classList.contains('hidden')) { closeToc(); return true; }
+  return false;
+}
+
+export function getCurrentBookId() {
+  return state.book ? state.book.id : '';
+}
+
+/** 系统返回键路径的出口落盘：返回书 id，供宿主合并刚写的本地进度。 */
+export function saveProgressNow() {
+  if (!state.book) return '';
+  saveProgress();
+  return state.book.id;
+}
+
+/* ---------- 离线缓存状态 / 删除（阅读页「更多」内） ---------- */
+function setOfflineState(downloaded, rec) {
+  if (!els.moreBtn) return;
+  els.moreBtn.classList.toggle('offline-on', !!downloaded);
+  els.moreBtn.title = downloaded ? '更多（已离线）' : '更多';
+  if (els.offlineDownloadLabel) {
+    els.offlineDownloadLabel.textContent = downloaded ? '更新离线缓存' : '下载整本离线';
+  }
+  if (els.offlineDelete) els.offlineDelete.classList.toggle('hidden', !downloaded);
+  if (els.offlineState) {
+    if (!downloaded) els.offlineState.textContent = '';
+    else if (rec && rec.complete === false) els.offlineState.textContent = '缺 ' + (Number(rec.missing) || 0) + ' 章';
+    else els.offlineState.textContent = rec && rec.chapterCount ? rec.chapterCount + ' 章' : '已离线';
+  }
+}
+
+async function refreshOfflineState(id) {
+  let rec = null;
+  try { rec = await offline.getBook(id); } catch { /* IDB 不可用：按未离线显示 */ }
+  if (state.book && state.book.id === id) setOfflineState(!!rec, rec);
+}
+
+async function deleteOffline() {
+  const book = state.book;
+  if (!book) return;
+  try {
+    await offline.delBook(book.id);
+    if (!state.book || state.book.id !== book.id) return;
+    setOfflineState(false);
+    showTip('已删除离线缓存', 1800);
+  } catch (e) {
+    showTip('删除离线缓存失败：' + (e.message || e), 2400);
+  }
 }
 
 function savePref() {
@@ -805,9 +1077,11 @@ function curRatio() {
   const sh = el.scrollHeight;
   const ch = el.clientHeight;
   if (sh === 0 && ch === 0) return null; // 已隐藏：比例不可测
-  if (!els.art.childElementCount) return null; // 正文未渲染/渲染中（art 已被清空）：此时
-  // scrollHeight===clientHeight（无溢出），会误判成「一屏装得下=读完」把当前章写成 100%，
-  // 覆盖云端真实进度。art 空 ⇔ 未渲染/渲染中/已关闭，一律视为不可测。
+  // 正文未渲染/渲染中/正在恢复滚动：art 里的加载占位、重试提示、刚替换但尚未恢复
+  // scrollTop 的正文都不代表真实阅读位置。尤其占位只有一行时 max<=0 会误判成「读完」写 100%。
+  if (state.renderPending || state.renderRestoring) return null;
+  if (!els.art.childElementCount) return null;
+  if (els.art.querySelector('.ch-loading, .ch-retry')) return null;
   const max = sh - ch;
   if (max <= 0) return 1; // 一屏装得下 → 视为已读到底
   return Math.min(1, Math.max(0, el.scrollTop / max));
@@ -815,6 +1089,7 @@ function curRatio() {
 
 function onScroll() {
   if (!state.book) return;
+  scheduleProgressVisual();
   // 进度节流保存（上下工具栏已常驻，滚动只负责存进度）
   const now = Date.now();
   if (now - state.lastSave > 8000) {
@@ -841,13 +1116,23 @@ function onHidden() {
   const ratio = curRatio();
   if (ratio === null) return; // 阅读器已隐藏/未渲染：比例不可测，宁可不写也不写 0
   const p = { ch: state.cur + 1, ratio, updatedAt: Date.now() };
-  local.setProg(book.id, p);
+  // baseAt 是服务端时间轴上的「本设备已知版本」；没有基线时才退回本地时钟。
+  const bbase = getBase(book.id);
+  if (bbase.known) p.baseAt = bbase.at;
+  const baseAt = bbase.known ? bbase.at : p.updatedAt;
+  local.setProg(book.id, { ...p, baseAt });
   if (navigator.onLine === false) {
     offline.queueProgress(book.id, p, book.cleanVer).catch(() => {});
     return;
   }
-  const occ = progBase.id === book.id && progBase.known ? { baseAt: progBase.at } : {};
-  if (progBase.id === book.id && progBase.failed) return; // 基线未知（读进度失败）：不发无判据写，同 drainProgress 的拦截
+  const occ = bbase.known ? { baseAt: bbase.at } : {};
+  if (bbase.failed) return; // 基线未知（读进度失败）：不发无判据写，同 drainProgress 的拦截
+  // 该书已有一笔在途：不要并发直发（两个请求会带同一旧基线，后到的被自己的写判成旧认知）。
+  // 把最终位置留给队列；页面若没被销毁，在途请求落地后会由 drainProgress 发出。
+  if (progFlight.has(book.id)) {
+    progQueued.set(book.id, { cleanVer: book.cleanVer, p });
+    return;
+  }
   try {
     fetch('/api/progress/' + encodeURIComponent(book.id), {
       method: 'PUT', // 与 api.putProgress 一致（路由只接受 PUT，POST 会 404）
@@ -855,9 +1140,10 @@ function onHidden() {
       body: JSON.stringify({ ch: p.ch, ratio: p.ratio, ...occ }),
       credentials: 'same-origin',
       keepalive: true,
-    }).catch(() => {});
+    }).catch(() => offline.queueProgress(book.id, p, book.cleanVer).catch(() => {}));
   } catch {
-    /* 卸载路径：失败已无处可报（旧实现同样是 fire-and-forget） */
+    /* 卸载路径：失败落到离线队列，下次联网补传 */
+    offline.queueProgress(book.id, p, book.cleanVer).catch(() => {});
   }
 }
 
@@ -883,7 +1169,17 @@ function onVis() {
  * 基线只推进、不回灌：被拒时**不**采用服务端真值当新 baseAt（那等于「拒一次、下一次照样覆盖」），
  * 而是走一次对账，把位置与基线一起同步过来。
  * 基线按书 id 记住：返回书架再打开另一本书时旧基线自动失效，不必依赖 closeReader 清理。 */
-let progBase = { id: null, at: 0, known: false };
+// 每本书一份服务端基线：A 书在途时切到 B，B 的写入不能拿 A 的 at 当 if-match，
+// 也不能因为 A 读失败就把 B 的写永久拦掉。
+const progBases = new Map(); // bookId -> { id, at, known, failed }
+function getBase(id) {
+  let b = progBases.get(id);
+  if (!b) {
+    b = { id, at: 0, known: false, failed: false };
+    progBases.set(id, b);
+  }
+  return b;
+}
 let lastSyncAt = 0;
 
 /** 由「一次进度读的结果」推出 OCC 基线（#146 P2-4）。三态语义，混掉任何两态都会静默丢进度：
@@ -930,13 +1226,30 @@ async function syncFromServer(serverProg, forBookId) {
   // 「确认没有进度」和「读失败」混成一类 → progBase.failed 永远洗不掉 → drainProgress 的
   // `if (progBase.failed) return` 会把本设备对**整本**的进度写全部丢弃（读完都不落盘，且无提示）。
   if (!nb) return;
-  // 已知基线且服务端没有更新 → 什么都不做（基线只推进不回灌）
-  if (progBase.id === book.id && progBase.known && nb.at <= progBase.at) return;
-  progBase = nb;
-  // 服务端确实没有进度（EMPTY_PROG）：基线归零 + 解除 failed 就够了，没有位置可同步
-  if (!nb.at) return;
+  // 已知基线且服务端没有更新 → 基线只推进不回灌；若队列里还有因基线失败而压住的写，
+  // 现在基线可用，补发它（否则最后一次位置要等下一次滚动才落盘）。
+  const bbase = getBase(book.id);
+  if (bbase.known && nb.at <= bbase.at) {
+    if (progQueued.has(book.id)) drainProgress(book.id);
+    return;
+  }
+  progBases.set(book.id, nb);
+  // 服务端确实没有进度（EMPTY_PROG）：基线归零 + 解除 failed 就够了，没有位置可同步；
+  // 但本地队列里可能正是这本书的离线进度，基线恢复后要补发。
+  if (!nb.at) {
+    if (progQueued.has(book.id)) drainProgress(book.id);
+    return;
+  }
+  // 服务端有更新的进度：队列里排队的写产生于「得知这次服务端更新之前」，基线已被推进，
+  // 继续发会用新基线把旧位置写回去 → 丢弃。位置以刚读到的服务端真值为准。
+  progQueued.delete(book.id);
   // 本地镜像写**服务端时间**：openBook 里「本地 vs 云端谁新」的比较才落在同一条时间轴上
-  local.setProg(book.id, { ch: sp.ch || 1, ratio: sp.ratio || 0, updatedAt: Number(sp.updatedAt) });
+  local.setProg(book.id, {
+    ch: sp.ch || 1,
+    ratio: sp.ratio || 0,
+    updatedAt: Number(sp.updatedAt),
+    baseAt: Number(sp.updatedAt),
+  });
   const idx = clampChapter((sp.ch || 1) - 1);
   const ratio = Number(sp.ratio) || 0;
   const cur = curRatio();
@@ -958,8 +1271,9 @@ async function syncFromServer(serverProg, forBookId) {
  * 之后就变成自撞。串行化后：第二次等第一次响应回来、基线已推进再发 → 既保住两次写各自的语义
  * （离开章的比例 + 新章的位置），也不再有自撞。在途期间只保留**最后一份**待写负载：
  * 中间的滚动位置没有单独保留的价值，最终位置才是要写的。 */
-let progFlight = false; // 是否有一次进度写正在途
-let progQueued = null; // 在途期间的最新待写负载 { id, cleanVer, p }
+// 按书隔离：A 书在途时切到 B，B 的进度写不能被 A 挡住或覆盖。
+const progFlight = new Set(); // 正在途的书 id
+const progQueued = new Map(); // bookId -> 最新待写负载 { cleanVer, p }
 
 function saveProgress() {
   const book = state.book;
@@ -968,7 +1282,11 @@ function saveProgress() {
   const ratio = curRatio();
   if (ratio === null) return; // 阅读器已隐藏/未渲染：比例不可测，宁可不写也不写 0（防覆盖真实进度）
   const p = { ch: state.cur + 1, ratio, updatedAt: Date.now() };
-  local.setProg(book.id, p);
+  // baseAt 是服务端时间轴上的「本设备已知版本」；没有基线时才退回本地时钟。
+  const bbase = getBase(book.id);
+  if (bbase.known) p.baseAt = bbase.at;
+  const baseAt = bbase.known ? bbase.at : p.updatedAt;
+  local.setProg(book.id, { ...p, baseAt });
   if (navigator.onLine === false) {
     // 离线：入队，回网自动上送
     offline.queueProgress(book.id, p, book.cleanVer).catch(() => {});
@@ -976,47 +1294,57 @@ function saveProgress() {
   }
   // 队列里带上书 id 与 cleanVer：`back` 会 saveProgress() 之后立刻 closeReader()（state.book 清空），
   // 若用 state.book 取参数，这一次出口落盘会被整条丢掉 —— 正是 P2-4 要修的那个丢失。
-  progQueued = { id: book.id, cleanVer: book.cleanVer, p };
-  if (progFlight) return; // 在途：只留最新一份，等它落地（基线已推进）再发
-  drainProgress();
+  progQueued.set(book.id, { cleanVer: book.cleanVer, p });
+  if (progFlight.has(book.id)) return; // 该书在途：只留最新一份，等它落地（基线已推进）再发
+  drainProgress(book.id);
 }
 
-/** 发一份排队中的进度写（串行队列的唯一出口）。 */
-function drainProgress() {
-  const q = progQueued;
-  progQueued = null;
+/** 发一本书的排队进度写（按书串行队列的唯一出口）。 */
+function drainProgress(id) {
+  if (progFlight.has(id)) return;
+  const q = progQueued.get(id);
   if (!q) return;
   // 基线未知（打开时进度读失败、重试仍失败）：宁可不写也不发「无判据写」——无条件覆盖
   // 正是 #138 要消灭的行为。本地镜像已存，转前台 onVis → syncFromServer 会重读补基线，
-  // 之后写入恢复带 baseAt；下次打开本书也会重新读基线。
-  if (progBase.id === q.id && progBase.failed) return;
-  progFlight = true;
+  // 之后写入恢复带 baseAt；**队列必须保留**，否则 sync 成功时这份最新位置已经被丢弃。
+  const bbase = getBase(id);
+  if (bbase.failed) return;
+  progQueued.delete(id);
+  progFlight.add(id);
   // baseAt 只在「本设备确实从服务端读到过」时才带：没读到（离线打开 / 读进度失败）就不带，
   // 退回旧的无条件覆盖语义——那种情况下服务端真值未知，拿 0 当基线会把正常写入永久拒掉。
   // 必须在**发送时刻**取（而不是 saveProgress 调用时刻）：排队的这一份要拿到最新基线才不自撞。
-  const occ = progBase.id === q.id && progBase.known ? { baseAt: progBase.at } : {};
+  const occ = bbase.known ? { baseAt: bbase.at } : {};
   api
-    .putProgress(q.id, { ch: q.p.ch, ratio: q.p.ratio, ...occ })
+    .putProgress(id, { ch: q.p.ch, ratio: q.p.ratio, ...occ })
     .then((r) => {
       if (r && r.updatedAt) {
-        // 落盘成功 → 服务端版本就是我们刚写的这个，基线跟上（否则下一次写会被自己刚写的拒掉）
-        if (progBase.id === q.id) progBase = { id: q.id, at: Number(r.updatedAt) || 0, known: true };
+        // 落盘成功 → 服务端版本就是我们刚写的这个，基线跟上（否则下一次写会被自己刚写的拒掉）。
+        // 但只允许**前进**：同步读可能已经在这次响应回来前把基线推进到更新的服务端版本，
+        // 用这笔记账较旧的 updatedAt 回写会让基线倒退，下一次写又把对方的新位置盖掉。
+        const nextAt = Number(r.updatedAt) || 0;
+        const b = getBase(id);
+        if (!b.known || nextAt >= b.at) {
+          b.at = nextAt;
+          b.known = true;
+          b.failed = false;
+        }
         return;
       }
       // 被拒＝另一台设备写过了 → 用响应里带回的真值立刻对账（位置与基线一起同步）。
-      // 必须传 q.id：这份 prog 属于**产生这次拒绝的那本书**，而用户此刻可能已经切到别的书
+      // 必须传 id：这份 prog 属于**产生这次拒绝的那本书**，而用户此刻可能已经切到别的书
       //（A 的写在途时返回书架开 B）。不传的话就会拿 A 的位置改写 B —— 云端、本地镜像、跳章三处全错。
       if (r && r.skipped === 'occ') {
         // 排队中的那份是「得知服务端更新之前」的位置，已过期 → 丢弃（否则对账完又用它盖回去）。
         // 只丢同一本书的：换书后队列里那本是另一本书的合法位置，不能连带丢掉。
-        if (progQueued && progQueued.id === q.id) progQueued = null;
-        syncFromServer(r.prog, q.id).catch(() => {});
+        progQueued.delete(id);
+        syncFromServer(r.prog, id).catch(() => {});
       }
     })
-    .catch(() => offline.queueProgress(q.id, q.p, q.cleanVer).catch(() => {}))
+    .catch(() => offline.queueProgress(id, q.p, q.cleanVer).catch(() => {}))
     .finally(() => {
-      progFlight = false;
-      if (progQueued) drainProgress();
+      progFlight.delete(id);
+      if (progQueued.has(id)) drainProgress(id);
     });
 }
 
@@ -1049,17 +1377,20 @@ function onKey(e) {
   // 不挡就会「顺手」把侧栏或抽屉掀开、把章节翻掉。Shift 刻意不排除——下面的 'T' 分支
   // 就是为了 CapsLock/Shift 敲出来的大写 T 仍然能开目录。
   if (e.ctrlKey || e.metaKey || e.altKey) return;
-  const t = e.target;
-  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
-  const inBtn = !!(t && t.closest && t.closest('button, a'));
-  const overlay = !els.drawer.classList.contains('hidden') || !els.prefPanel.classList.contains('hidden');
-
   if (e.key === 'Escape') {
     closePref();
     closeToc();
+    closeMore();
     e.preventDefault();
     return;
   }
+  const t = e.target;
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+  const inBtn = !!(t && t.closest && t.closest('button, a'));
+  const overlay = !els.drawer.classList.contains('hidden')
+    || !els.prefPanel.classList.contains('hidden')
+    || (els.more && !els.more.classList.contains('hidden'));
+
   if (overlay) return; // 浮层打开时不劫持方向键（Esc 已处理）
 
   switch (e.key) {
@@ -1117,15 +1448,29 @@ async function downloadCurrent() {
       // 离线兜底源：已经下过的章直接从 IndexedDB 补，网络抖一下不必整本重来
       { book: () => offline.getBook(book.id), chapter: (key) => offline.getChapter(book.id, key) }
     );
-    // 若本地旧缓存章节数与新版不一致（重洗后），先整体清掉再写入，避免残留旧章
-    const old = await offline.getBook(meta.id).catch(() => null);
-    if (old && old.chapterCount !== meta.chapterCount) {
-      await offline.delBook(meta.id);
-    }
-    await offline.saveBook(meta);
-    await offline.putChapters(meta.id, meta.chapters.map((c, i) => ({ key: c.key, text: texts[i] })));
+    // 下载是长异步：期间用户可能已经返回书架/登出/换书。此时不能把上一本书写进
+    // IndexedDB —— 登出后 clearAll 已跑完，迟到的写会留下上一会话的正文。
+    if (!state.book || state.book.id !== book.id) return;
+    // 不再「先删旧缓存、再写新缓存」：重洗后 cleanVer/章节 key 变化时，delBook 一旦遇到
+    // 配额或事务中断，用户会失去整本离线副本。现在直接 upsert 新章、saveBook 后再裁剪旧 key；
+    // 任何一步失败，旧书目与旧正文仍在，最多是多占一点空间。
+    // 先写正文再写书目：书目记录是「已离线」的可见状态。反过来写的话，putChapters
+    // 一旦失败（配额/事务中断），菜单会显示「已离线 60 章」，实际一章正文都没有。
+    // 缺章的空串不落库：否则断网时 getChapter 会命中空串，正文显示空白而不是走「加载失败」。
+    const items = meta.chapters
+      .map((c, i) => ({ key: c.key, text: texts[i] }))
+      .filter((it) => typeof it.text === 'string' && it.text.length > 0);
+    const missingTotal = Math.max(Number(missing) || 0, meta.chapters.length - items.length);
+    await offline.putChapters(meta.id, items);
+    if (!state.book || state.book.id !== book.id) return;
+    await offline.saveBook(meta, { complete: missingTotal === 0, missing: missingTotal });
+    if (!state.book || state.book.id !== book.id) return;
+    // 书目已指向新章表，再删旧章 key：顺序反了会在中断时留下「新正文没写、旧正文已删」。
+    await offline.pruneChapters(meta.id, meta.chapters.map((c) => c.key)).catch(() => {});
     state.cache.clear(); // 离线缓存已含全部章
-    showTip(missing ? `已离线《${meta.title}》，但有 ${missing} 章缺失，请重试` : `已离线《${meta.title}》共 ${meta.chapters.length} 章，断网也能读`, 2600);
+    await refreshOfflineState(meta.id);
+    if (!state.book || state.book.id !== book.id) return;
+    showTip(missingTotal ? `已离线《${meta.title}》，但有 ${missingTotal} 章缺失，请更新补齐` : `已离线《${meta.title}》共 ${meta.chapters.length} 章，断网也能读`, 2600);
   } catch (e) {
     // #145 P2-3：401 单独收敛（showTip 的 'unauthorized' 是英文且不跳登录，用户被困阅读器）
     if (e instanceof ApiError && e.status === 401) {

@@ -51,13 +51,14 @@ test('P2-4 syncFromServer 必须用三态判据，不得把 updatedAt===0 当成
   assert.doesNotMatch(body, /if \(!sp \|\| !sp\.updatedAt\) return;/, '旧写法把「读失败」与「没有进度」混为一类');
   assert.match(body, /const nb = progBaseline\(book\.id, sp\);/, '必须走三态判据');
   assert.match(body, /if \(!nb\) return;/, '读失败才 return');
-  assert.match(body, /if \(!nb\.at\) return;/, 'EMPTY_PROG：基线归零后没有位置可同步，避免用 ch:0 去跳章');
-  // 基线「只推进不回灌」仍要保住：已知基线且服务端更旧 → 不动
-  assert.match(body, /progBase\.known && nb\.at <= progBase\.at/, '基线不得回灌');
+  assert.match(body, /if \(!nb\.at\) \{[\s\S]{0,220}?return;/, 'EMPTY_PROG：基线归零后没有位置可同步，避免用 ch:0 去跳章');
+  // 基线「只推进不回灌」仍要保住：已知基线且服务端更旧 → 不动（可以补发被基线故障压住的队列）
+  assert.match(body, /getBase\(book\.id\)/, '基线必须按书取');
+  assert.match(body, /if \(bbase\.known && nb\.at <= bbase\.at\) \{[\s\S]{0,220}?return;/, '基线不得回灌');
 });
 
 test('P2-4 openBook 的初始基线复用同一份语义（读失败 → known:false + failed:true）', () => {
   const src = read('public/js/reader.js');
-  assert.match(src, /progBase = sp \? progBaseline\(id, sp\) : \{ id, at: 0, known: false, failed: true \};/,
+  assert.match(src, /if \(sp\) progBases\.set\(id, progBaseline\(id, sp\)\);\s*\n\s*else progBases\.set\(id, \{ id, at: 0, known: false, failed: true \}\);/,
     'openBook 必须复用 progBaseline，否则两处语义会漂移');
 });

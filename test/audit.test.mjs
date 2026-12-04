@@ -91,7 +91,7 @@ test('审计：replace 重洗 —— 进度越界旧值不覆盖；同名迁移�
   // 新表：第A章 保住了、B/C 被改
   let r = await call(store, req(`/api/books/${id}/chapters`, { method: 'POST', cookie, body: { op: 'replace', chapters: ['第A章', '全新章X', '全新章Y'] } }));
   assert.equal(r.status, 200);
-  for (let i = 0; i < 3; i++) await call(store, req(`/api/books/${id}/chapters/${i + 1}`, { method: 'PUT', cookie, body: '新' + i }));
+  for (let i = 0; i < 3; i++) await call(store, req(`/api/books/${id}/chapters/${r.data.chapterKeys[i]}`, { method: 'PUT', cookie, body: '新' + i }));
   await call(store, req(`/api/books/${id}/publish`, { method: 'POST', cookie }));
   r = await call(store, req(`/api/progress/${id}`, { cookie }));
   assert.equal(r.data.ch, 1, '旧进度在第 2 章（第B章），新表无同名 → 应回首章');
@@ -99,7 +99,7 @@ test('审计：replace 重洗 —— 进度越界旧值不覆盖；同名迁移�
   // 再重洗：把进度迁到有同名标题的位置
   await call(store, req(`/api/progress/${id}`, { method: 'PUT', cookie, body: { ch: 1, ratio: 0.7 } })); // 第 1 章 = 第A章
   r = await call(store, req(`/api/books/${id}/chapters`, { method: 'POST', cookie, body: { op: 'replace', chapters: ['序章', '第A章', '尾章'] } }));
-  for (let i = 0; i < 3; i++) await call(store, req(`/api/books/${id}/chapters/${i + 1}`, { method: 'PUT', cookie, body: 'x' + i }));
+  for (const k of r.data.chapterKeys) await call(store, req(`/api/books/${id}/chapters/${k}`, { method: 'PUT', cookie, body: 'x' }));
   await call(store, req(`/api/books/${id}/publish`, { method: 'POST', cookie }));
   r = await call(store, req(`/api/progress/${id}`, { cookie }));
   assert.equal(r.data.ch, 2, '第A章 同名迁移到新表第 2 章');
@@ -112,8 +112,8 @@ test('审计：publish 后书架镜像以 progress 文件实时值为准', async
   const { id } = await makeBook(store, cookie, '镜像书', 3);
   await call(store, req(`/api/progress/${id}`, { method: 'PUT', cookie, body: { ch: 2, ratio: 0.3 } }));
   // 重洗（replace 重排章节）后 publish
-  await call(store, req(`/api/books/${id}/chapters`, { method: 'POST', cookie, body: { op: 'replace', chapters: ['甲', '乙', '丙'] } }));
-  for (let i = 0; i < 3; i++) await call(store, req(`/api/books/${id}/chapters/${i + 1}`, { method: 'PUT', cookie, body: 't' + i }));
+  const up = await call(store, req(`/api/books/${id}/chapters`, { method: 'POST', cookie, body: { op: 'replace', chapters: ['甲', '乙', '丙'] } }));
+  for (const k of up.data.chapterKeys) await call(store, req(`/api/books/${id}/chapters/${k}`, { method: 'PUT', cookie, body: 't' }));
   await call(store, req(`/api/books/${id}/publish`, { method: 'POST', cookie }));
   const r = await call(store, req('/api/books', { cookie }));
   const b = r.data.books.find((x) => x.id === id);
@@ -163,8 +163,9 @@ test('审计：replace 章节数变少 —— 旧正文不在 CAS 前删，只�
   // 点开 404，用户只看到一句「并发冲突，请重试」）。改为 CAS 成功后登记孤儿、由惰性清扫兜底。
   for (const k of [2, 25, 26, 45]) assert.ok(store._map.has(`text/${id}/${k}.txt`), `孤儿章 ${k} 不得在 CAS 前删除`);
   const raw = JSON.parse(store._map.get(`meta/${id}.json`));
-  assert.equal(raw.orphans.length, 44, '2..45 共 44 章应全部登记为孤儿');
-  assert.ok(!raw.orphans.includes('1'), '仍被章表引用的 key 不得登记为孤儿');
+  assert.equal(raw.orphans.length, 45, 'replace 使用全新 key，原 45 章全部登记为孤儿');
+  assert.ok(raw.orphans.includes('1'), '原第 1 章也不再被新表引用，必须登记');
+  assert.ok(raw.orphans.includes('45'), '原末章也必须登记');
   // replace 把 status 打回 creating（publish 前不可读）→ 此刻目录 GET 是 409，惰性清扫根本跑不到。
   // 正因为清不掉，才更不能在 CAS 前删：没发布的中间态可能一直挂着，甚至被 409 打断后永远不发布。
   const g = await call(store, req(`/api/books/${id}`, { cookie }));
@@ -208,23 +209,23 @@ test('审计：replace 成功路径的 publish 只清已登记孤儿，且不残
   const { id } = await makeBook(store, cookie, '缩水发布书', 30);
   let r = await call(store, req(`/api/books/${id}/chapters`, { method: 'POST', cookie, body: { op: 'replace', chapters: ['新的一章'] } }));
   assert.equal(r.status, 200);
-  await call(store, req(`/api/books/${id}/chapters/1`, { method: 'PUT', cookie, body: '新正文' }));
+  const newKey = r.data.chapterKeys[0];
+  await call(store, req(`/api/books/${id}/chapters/${newKey}`, { method: 'PUT', cookie, body: '新正文' }));
   r = await call(store, req(`/api/books/${id}/publish`, { method: 'POST', cookie }));
   assert.equal(r.status, 200);
   const meta = JSON.parse(store._map.get(`meta/${id}.json`));
   assert.equal(meta.status, 'ready');
   assert.equal(meta.chapterCount, 1, '章表应是新的 1 章');
-  // publish 清一批（24 个）：2..25 没了；剩下的继续登记，靠目录 GET 续清
-  for (const k of [2, 25]) assert.ok(!store._map.has(`text/${id}/${k}.txt`), `孤儿章 ${k} 应在 publish 时清掉`);
-  assert.ok(store._map.has(`text/${id}/30.txt`), '孤儿章 30 应留待惰性清扫（不越预算）');
   let rounds = 0;
   for (; rounds < 8; rounds++) {
     await call(store, req(`/api/books/${id}`, { cookie }));
     if (!('orphans' in JSON.parse(store._map.get(`meta/${id}.json`)))) break;
   }
+  // 旧章在 publish 成功后登记为孤儿，由目录 GET 分批清掉（每批 ORPHAN_BATCH）
+  for (const k of [1, 24, 30]) assert.ok(!store._map.has(`text/${id}/${k}.txt`), `旧章 ${k} 应被惰性清掉`);
   const last = JSON.parse(store._map.get(`meta/${id}.json`));
   assert.ok(!('orphans' in last), '清空后不应残留 orphans 字段');
-  assert.ok(store._map.has(`text/${id}/1.txt`), '在用的新章正文不能丢');
+  assert.ok(store._map.has(`text/${id}/${newKey}.txt`), '在用的新章正文不能丢');
 });
 
 test('审计：进度镜像 —— 书不在架不写索引分片；位置无变化跳过分片重写', async () => {

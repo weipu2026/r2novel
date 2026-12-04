@@ -9,7 +9,7 @@
  *   2. 原件（raw）是可选附件：失败降级为 { rawFailed:true } 警告，绝不让它把整本正文一起删掉。
  */
 import { els, $, esc, normTitle } from '../dom.js';
-import { api, fmtWords } from '../store.js';
+import { api, fmtWords, ApiError } from '../store.js';
 import { CHAPTER_MAX, BULK_CHAPTER_BATCH } from '../shared-const.js';
 import { toast } from '../ui.js';
 import { host } from './ctx.js';
@@ -37,6 +37,16 @@ export function setProg(pct, text) {
   els.upProgText.textContent = text;
 }
 
+/** 新建链路失败后的半成品清理：只删「确认未发布」的草稿。
+ *  probe 返回 ready 时绝不能删——publish 可能已成功、只是响应丢失；unknown 时也不盲删
+ *  （交给书架「检查残留」或重试发布），避免把一本已入库的书移进回收站。 */
+export async function cleanupCreatedBook(id) {
+  if (!id) return 'missing';
+  const st = await probeBookState(id);
+  if (st === 'creating' || st === 'missing') await api.deleteBook(id).catch(() => {});
+  return st;
+}
+
 export async function onConfirm() {
   if (upSession.isImporting()) return; // 批量导入中：runPreview 会重启用确认按钮，这里兜底屏蔽
   if (upSession.isUploading()) return; // 已有一次上传在飞：防重复提交
@@ -53,7 +63,7 @@ export async function onConfirm() {
   // 深拷贝而非同引用：用户在上传中仍可能改预览（UI 侧另有 isBusy 禁用兜底，见 preview.js
   // renderPreviewChapters），同引用会让改动穿透进本次上传 → 标题与正文错配、删章导致错位
   // （2026-10-06 审计 P1-3）
-  session.frozenChapters = session.preview.chapters.map((c) => ({ ...c }));
+  session.frozenChapters = session.preview.chapters.slice(0, CHAPTER_MAX).map((c) => ({ ...c }));
   const keepRaw = els.upKeepRaw.checked;
   upSession.setCreatedId(null);
   upSession.setUploading(true);
@@ -101,17 +111,27 @@ export async function onConfirm() {
     else await host().loadShelf().catch(() => {}); // 兜底：旧版 worker 无 books 字段时走原刷新路径
   } catch (e) {
     // 新建流程中途失败 → 书停在 creating 且从未进书架：看不见、回收站也清不掉。
-    // 移入回收站，让用户能看见并彻底删除（或重试），不留孤儿数据。
+    // 只删确认未发布的草稿；probe 说 ready（publish 已成功但响应丢失）时保留，不能误删已入库的书。
     if (upSession.createdId()) {
-      await api.deleteBook(upSession.createdId()).catch(() => {});
+      await cleanupCreatedBook(upSession.createdId());
       upSession.setCreatedId(null);
     }
     els.upProgWrap.classList.add('hidden');
     els.upConfirm.disabled = false;
     // 用户在同名弹窗里点「取消」是主动放弃，不是失败：静默复位即可，别打红色失败文案误导
     if (e && e.message === '已取消') return;
-    // 已回滚到可读态时要说清「书还在、能打开」，否则用户会以为整本没了
-    toast(e && e.rolledBack ? '更新中断，书已恢复可读（缺失章节请重新上传或「重新清洗」）：' + (e.message || e) : '上传失败：' + (e.message || e), 3600);
+    // 已回滚到可读态时要说清「书还在、能打开」，否则用户会以为整本没了；
+    // degraded 必须如实说明「回滚未完成」，不能假报已恢复。
+    toast(
+      e && e.rolledBack
+        ? '更新中断，书已恢复可读（缺失章节请重新上传或「重新清洗」）：' + (e.message || e)
+        : e && e.degraded
+          ? '更新中断，且服务端未能完整回滚；书可能停在「更新中」，请重试或联系管理员：' + (e.message || e)
+          : e && e.rollbackUnknown
+            ? '与服务器失联，无法确认更新是否已回滚；请刷新书架确认，不要重复上传：' + (e.message || e)
+            : '上传失败：' + (e.message || e),
+      3600
+    );
   } finally {
     upSession.setUploading(false); // 无论成败都解冻上传会话
     // #146 P2-6：解冻后立刻放行预览行 —— 失败重试时用户必须还能继续改标题/删章/换文件
@@ -186,25 +206,68 @@ async function uploadToExisting(id, op, payload, keepRaw, session) {
   const body = op === 'append'
     ? { op, chapters: payload.chapters, wordCount: payload.wordCount, ...(batch ? { batch } : {}) }
     : { op, ...payload };
-  const updated = await api.updateChapters(id, body);
-  // 从这一行起，书在服务端已经是 creating（读章/章节编辑/回收站恢复三条路径全 409）。
-  // 下面任何一步失败都必须把状态掰回来 —— 否则书永久卡在「更新中」，用户除了整本重传无路可走
-  // （R150 P1-3：移动网络在 bulk 阶段中断是最常见的失败点）。
-  const keys = updated.chapterKeys || [];
   const n = payload.chapters.length; // 本次实际要传的正文数
+  let updateOk = false;
+  let finalizeStarted = false;
+  let rawRes = null;
   try {
+    const updated = await api.updateChapters(id, body);
+    updateOk = true;
+    // 从这一行起，书在服务端已经是 creating（读章/章节编辑/回收站恢复三条路径全 409）。
+    // 下面任何一步失败都必须把状态掰回来 —— 否则书永久卡在「更新中」，用户除了整本重传无路可走
+    // （R150 P1-3：移动网络在 bulk 阶段中断是最常见的失败点）。
+    const keys = updated.chapterKeys || [];
     const startKeyIdx = keys.length - n; // replace→0（全部重传）；append→旧章数（只传新章）
     if (startKeyIdx < 0) throw new Error('章节表与正文不匹配，已中止');
     // 必须走 finalizeUpload 合并（而非只回传 rawFailed）：发布成功后由 finalizeUpload 内的
     // onConfirm 分支刷新书架（publish 自 2026-09-17 起不再回传 books 快照，无快照时走 loadShelf 全量刷新）
-    const rawRes = await uploadBulkAndRaw(id, keys.slice(startKeyIdx), keepRaw, session, op);
+    rawRes = await uploadBulkAndRaw(id, keys.slice(startKeyIdx), keepRaw, session, op);
+    finalizeStarted = true;
     return await finalizeUpload(id, rawRes);
   } catch (e) {
-    // 尽力回滚（失败也不影响原始错误的抛出：rollback 本身 5xx 时用户仍看到真正的原因）。
-    // append 服务端会按 count 截断回旧章表；replace 只能恢复可读性（同名 key 的正文已覆盖）。
-    await api.rollbackBook(id, { op, count: n, wordCount: payload.wordCount, batch }).catch(() => {});
-    if (e && typeof e === 'object') e.rolledBack = true;
+    // updateChapters 自己返回 4xx（书在更新中/不存在/参数错）说明它没有进入写入阶段，
+    // 绝不能因为「盘上恰好是 creating」就去 rollback——那会把另一个标签页正在进行的更新回滚掉。
+    // 只有网络错误（无状态）、5xx，或 updateChapters 已成功之后的失败，才需要探测真实状态。
+    const mayHaveApplied = updateOk || !(e instanceof ApiError) || !e.status || e.status >= 500;
+    if (!mayHaveApplied) throw e;
+    // updateChapters 已成功之后的 4xx（bulk 某批 404/413、publish 同名/回收站/容量）同样可能
+    // 把书留在 creating：必须继续探测并回滚，不能在这里直接 throw 后一走了之。
+    // 先把「真实状态」问清楚再决定回滚：请求超时/响应丢失时，服务端可能已经发布成功，
+    // 盲目 rollback 会把一本已 ready 的书重新打开成 creating。
+    const st = await probeBookState(id);
+    if (st === 'ready' && finalizeStarted) {
+      // publish 已落地，只是响应没回来 → 当成功处理，绝不删除/回滚。
+      return { ...(rawRes || {}), recovered: true };
+    }
+    if (st === 'creating' || (st === 'missing' && updateOk)) {
+      const r = await api.rollbackBook(id, { op, count: n, wordCount: payload.wordCount, batch }).catch(() => null);
+      // 只有服务端明确说 restored 才敢对用户说「已恢复可读」；degraded 必须如实上报。
+      if (e && typeof e === 'object') {
+        if (r && r.rolledBack === true) e.rolledBack = true;
+        else if (r && r.degraded) e.degraded = true;
+        else if (!r) e.rollbackUnknown = true;
+      }
+    } else if (st === 'unknown' && updateOk && e && typeof e === 'object') {
+      // 连状态都探不到：不要盲发 rollback（publish 可能已成功），如实提示用户刷新确认
+      e.rollbackUnknown = true;
+    }
     throw e;
+  }
+}
+
+/** 网络异常后探测书的真实状态：
+ *  ready = 已发布（publish 成功但响应丢失）；creating = 需要回滚；unknown = 连不上/404/其他。
+ *  409 是 bookMeta 对 creating 的既定响应，按 creating 处理。 */
+async function probeBookState(id) {
+  try {
+    const meta = await api.bookMeta(id);
+    if (meta && meta.status === 'ready') return 'ready';
+    if (meta && meta.status === 'creating') return 'creating';
+    return 'unknown';
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 409) return 'creating';
+    if (e instanceof ApiError && e.status === 404) return 'missing'; // 有写入但不在架：同名冲突/已删
+    return 'unknown';
   }
 }
 
@@ -222,7 +285,9 @@ async function uploadBulkAndRaw(id, keys, keepRaw, session, op) {
   // 全丢，且发布前没有任何提示）。保留旧原件：重洗仍是全量口径；本次新追加的章不在重洗结果里，
   // 但那是可恢复的（再追加一次），比整本丢失好得多。
   const rawP = keepRaw && op !== 'append' && session.bytes ? api.putRaw(id, session.bytes) : null;
-  // raw 在后台并行传输：bulk 进度文字里捎带原件状态，慢链路下 20s 黑箱不再像卡死
+  // raw 在后台并行传输：bulk 进度文字里捎带原件状态，慢链路下 20s 黑箱不再像卡死。
+  // 立刻挂一个空 catch：bulk 先失败时 rawP 可能先 reject，不能让它在 await 之前成为未处理拒绝。
+  if (rawP) rawP.catch(() => {});
   upSession.setRawReq(rawP);
   if (rawP) setProg(0, `上传章节 0/${keys.length}（原件传输中…）`);
   let bulkErr = null;
@@ -254,8 +319,19 @@ function rawInFlight() {
 /** 收尾：发布（创建/替换/追加/批量导入共用）。返回 publish 响应与 rawFailed 合并结果。 */
 async function finalizeUpload(id, rawRes) {
   setProg(1, '发布中…');
-  const pub = await api.publish(id);
-  return { ...rawRes, ...pub }; // rawFailed + 发布结果（publish 不再回传 books 快照，前端有 pub.books 判断的兼容分支）
+  try {
+    const pub = await api.publish(id);
+    return { ...rawRes, ...pub };
+  } catch (e) {
+    // 4xx 是明确的业务失败（同名冲突 / 书在回收站 / 状态不允许），不是「响应丢失」：
+    // 不能拿盘上残留的 ready 状态把它当成功，否则用户看到「上传成功」但书根本没上架。
+    if (e instanceof ApiError && e.status >= 400 && e.status < 500) throw e;
+    // publish 的响应丢失但服务端已成功是最危险的误判源：调用方 catch 会 deleteBook。
+    // 先探真实状态；ready 就当发布成功返回，creating 才交给上层回滚。
+    const st = await probeBookState(id);
+    if (st === 'ready') return { ...rawRes, recovered: true };
+    throw e;
+  }
 }
 
 export async function uploadChapters(id, keys, keepRaw, session) {
@@ -276,6 +352,9 @@ export async function uploadChapters(id, keys, keepRaw, session) {
  * 且批字节 ≤ 12MB——后端 bulk 单批还有 16MB 总字节护栏，40 章×1.9MB 最坏 76MB 会撞上；
  * 按字节再切批，保证任何大书都能上传而不被单批上限误伤。 */
 async function uploadMany(id, keys, chapters) {
+  if (!Array.isArray(keys) || !Array.isArray(chapters) || keys.length !== chapters.length) {
+    throw new Error('章节表与正文数量不一致，已中止上传');
+  }
   const n = keys.length;
   if (!n) return;
   const CONC = 3; // 在途批数：再高对单用户上行收益递减，且抬高手机端内存峰值

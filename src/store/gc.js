@@ -187,6 +187,9 @@ async function sweepOrphans(store, meta, max = ORPHAN_BATCH) {
   // 防御：孤儿表与章表理论上互斥（replace 登记时已按新章表过滤），但历史脏数据（#139 修复前
   // 写入的 meta）可能重叠 —— 删掉章表仍在引用的正文就是阅读 404。宁可漏删（下次再扫），绝不误删。
   const live = new Set((Array.isArray(meta.chapters) ? meta.chapters : []).map((c) => c.key));
+  // replace 的原书快照在 rollback 前仍要用这些正文；它们可能同时被登记进 orphans。
+  // 这里统一把 prev 的 key 视为活键，防止目录 GET / 惰性清扫把回滚依据删掉。
+  if (Array.isArray(meta.prev?.chapters)) for (const c of meta.prev.chapters) live.add(c.key);
   const cand = keys.filter((k) => !live.has(k));
   if (!cand.length) {
     delete meta.orphans; // 全是「其实在用」的 key → 整表作废，不再反复扫

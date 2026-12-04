@@ -113,7 +113,8 @@ test('renderShelf：筛选计数与作者行都要跟进', () => {
 
 test('renderAuthorCloud：<2 个作者时不渲染，但「正在筛」必须渲染（否则取消不掉）', () => {
   const body = bodyOf(app, 'renderAuthorCloud');
-  assert.match(body, /if \(list\.length < 2 && !ui\.author\) return;/, '单作者且未筛选时仍渲染 / 或筛选时也隐藏');
+  assert.match(body, /const hide = list\.length < 2 && !ui\.author;/, '单作者且未筛选 / 正在筛选的判据不对');
+  assert.match(body, /if \(hide\) return;/, '单作者且未筛选时仍渲染');
   assert.match(body, /renderShelf\(\);/, '点击 chip 后没有重绘');
   assert.match(body, /ui\.author = ui\.author === name \? '' : name;/, '再点同一个作者不能取消筛选');
 });

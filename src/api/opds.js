@@ -104,11 +104,18 @@ async function* exportParts(meta, store) {
   const title = meta.title || '未命名';
   const head = `${title}\n${meta.author ? '作者：' + meta.author + '\n' : ''}共 ${meta.chapters.length} 章 · ${meta.wordCount || 0} 字\n\n`;
   yield enc.encode(head);
+  let missing = 0;
   for (const c of meta.chapters) {
     yield enc.encode(`\n${c.title}\n\n`);
     const s = await store.openRead(KEY.text(meta.id, c.key));
     if (s) yield s;
+    else {
+      missing++;
+      // 不静默跳过：第三方阅读器至少要看到缺失标记，而不是一章空白。
+      yield enc.encode('【本章正文缺失】\n');
+    }
   }
+  if (missing) yield enc.encode(`\n[导出警告：共 ${missing} 章正文缺失，文件不完整]\n`);
   yield enc.encode('\n');
 }
 

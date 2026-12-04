@@ -20,7 +20,7 @@ test('合并：本地镜像更新 → 以本地为准（服务端镜像还没跟
   const b = { id: 'a', chapterCount: 3, prog: { ch: 1, ratio: 0.1, updatedAt: 1000 } };
   const p = { ch: 3, ratio: 1, updatedAt: 2000 };
   const m = mergeProg(b, p);
-  assert.deepEqual(m.prog, { ch: 3, ratio: 1, updatedAt: 2000 });
+  assert.deepEqual(m.prog, { ch: 3, ratio: 1, updatedAt: 2000, baseAt: 2000 });
   assert.equal(m.id, 'a');
   assert.equal(m.chapterCount, 3, '非 prog 字段必须原样带过');
 });
@@ -38,7 +38,7 @@ test('合并：时间相同 → 保留服务端（>= 而非 >，避免抖动重�
 
 test('合并：服务端没有进度 → 用本地镜像补上', () => {
   const b = { id: 'a', prog: null };
-  assert.deepEqual(mergeProg(b, { ch: 2, ratio: 0.6, updatedAt: 100 }).prog, { ch: 2, ratio: 0.6, updatedAt: 100 });
+  assert.deepEqual(mergeProg(b, { ch: 2, ratio: 0.6, updatedAt: 100 }).prog, { ch: 2, ratio: 0.6, updatedAt: 100, baseAt: 100 });
 });
 
 test('合并：脏镜像不参与（无 updatedAt / 章号 <= 0 / 非数字）', () => {

@@ -56,7 +56,13 @@ const looksRoot = (r) =>
   typeof r.map === 'object' &&
   !Array.isArray(r.map);
 
-const readIndex = (store) => openIndex(store).then((h) => ({ books: h.books }));
+/** 全量读索引：books 给书架/判重，incomplete 给 fail-closed 判据，shards 给容量护栏。
+ *  不能只透传 books —— 503 分支与建书容量判断都依赖后两个字段。 */
+const readIndex = (store) => openIndex(store).then((h) => ({
+  books: h.books,
+  incomplete: h.incomplete,
+  shards: h.shardCount,
+}));
 
 // #145 P3-1：分片数熔断线（与 opds 原有 inline 检查同一把尺）。全量读索引 = 1+K 个子请求，
 // K≥49 直接顶穿平台 50 硬顶；且各端点自身还要花 trash 读 / meta 读 / list 页 —— 早在 50 之前

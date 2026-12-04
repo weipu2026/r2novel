@@ -43,10 +43,11 @@ async function apiSoftDelete(store, id) {
       // 重放时看到 deletedAt 已变而放弃（2026-09-17 复查 F1）——否则恢复会把这条唯一的
       // 记录摘掉，书既不在架也不在回收站。
       if (!b) return { dirty: false };
-      t.books[i] = { ...t.books[i], deletedAt: Date.now() };
+      // 在架书只可能是 ready；未上架草稿才看 meta.status（b 为真时 meta 根本没读）。
+      t.books[i] = { ...t.books[i], deletedAt: Date.now(), status: 'ready' };
       return {};
     }
-    t.books.push({ ...(b || indexEntryFromMeta(meta)), deletedAt: Date.now() });
+    t.books.push({ ...(b || indexEntryFromMeta(meta)), deletedAt: Date.now(), status: b ? 'ready' : meta.status });
     return {};
   });
   // 只在架书才需要从索引摘除（半成品书本就不在索引，摘除无效果，跳过分片写）
@@ -84,8 +85,9 @@ async function apiTrashList(store, env, req) {
     deletedAt: b.deletedAt,
     purge: Array.isArray(b.purge) ? b.purge.length : 0,
     purging: !!b.purging,
-        // 与 apiRestore 判据一致（#145 P1-1）：purging 占用标记 / purge 非空 / 还有续扫游标 ⇒ 不可恢复
-    restorable: !b.purging && !(Array.isArray(b.purge) && b.purge.length) && !b.purgeCursor,
+    // 与 apiRestore 判据一致：purging / purge / 游标 / 非 ready 都不可恢复。
+    // status 是 2026-12-04 新写入的字段；旧条目没有它，仍交给 apiRestore 的 meta 兜底。
+    restorable: !b.purging && !(Array.isArray(b.purge) && b.purge.length) && !b.purgeCursor && (b.status === undefined || b.status === 'ready'),
   }));
   return json({ books: view, trashDays: Number(env.TRASH_DAYS) || TRASH_DAYS });
 }

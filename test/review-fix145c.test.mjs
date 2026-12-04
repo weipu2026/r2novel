@@ -241,7 +241,7 @@ test('R13：renderChapter 的 401 自收敛 + sessionExpired 幂等 + openBook �
   // 静默 .catch(() => {})，抛出去的 401 被吃掉，用户对着空白正文困在阅读器里）
   assert.match(
     rcBody,
-    /if \(e instanceof ApiError && e\.status === 401\) \{[\s\S]{0,900}?sessionExpired\(\);\s*\n\s*throw e;/,
+    /if \(e instanceof ApiError && e\.status === 401\) \{[\s\S]{0,2500}?sessionExpired\(\);[\s\S]{0,160}?throw e;/,
     '401 分支必须自己 sessionExpired() 再 throw（收敛不能指望调用方）'
   );
   // 幂等：一次过期只收敛一次（401 成串到达 + goto 那条 catch 会再调一次）
@@ -256,5 +256,6 @@ test('R13：renderChapter 的 401 自收敛 + sessionExpired 幂等 + openBook �
   // openBook 自己的 401 上抛由 app.js 的 openRead 收敛（复核结论：无需改动，钉住别退化）
   const app = read('public/js/app.js');
   const or = app.indexOf('async function openRead(');
-  assert.match(app.slice(or, or + 400), /if \(handleAuth\(e\)\) return;/, 'openRead 必须收敛 openBook 抛出的 401');
+  const openReadBody = app.slice(or, app.indexOf('\nasync function', or + 10));
+  assert.match(openReadBody, /if \(handleAuth\(e\)\) return;/, 'openRead 必须收敛 openBook 抛出的 401');
 });

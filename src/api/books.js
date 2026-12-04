@@ -57,8 +57,10 @@ async function apiBooks(store, env, req) {
   }
   const fp = await idxFingerprint(store, probe);
   // ⚠️ salt 必须带 trashDays：它不进指纹却会改响应体，漏了就是「改了 env，客户端永远看不到新值」。
-  const etag = fp ? etagOf(fp, 'd' + trashDays) : null;
-  const key = fp ? fp + '|d' + trashDays : null; // L1/L2 的键：指纹 + 所有会影响 body 的 env 值
+  // 末尾 schema 版本：响应体字段/形状变化时递增，避免旧客户端凭旧 ETag 拿 304 继续用旧结构。
+  const cacheSalt = 'd' + trashDays + ':bv2';
+  const etag = fp ? etagOf(fp, cacheSalt) : null;
+  const key = fp ? fp + '|' + cacheSalt : null; // L1/L2 的键：指纹 + 所有会影响 body 的 env 值 + schema
 
   // ① 304 短路：指纹 + salt 唯一决定响应体，客户端带回来的 If-None-Match 命中就说明它手里
   //    那份正是本次要生成的字节 —— 不解析、不构造 body、不查缓存，直接回 304。
@@ -144,7 +146,10 @@ async function apiCreateBook(req, env, store) {
   const over = await shardCapExceeded(store);
   if (over) return json({ error: `书库分片过多（${over} 片），暂时无法新建书籍` }, 409);
   const index = await readIndex(store);
-  if (Array.isArray(index.incomplete) && index.incomplete.length) {
+  // missing（分片对象不存在，没有可丢的内容）允许继续：新建/发布正是重建缺失片的路径。
+  // 只有 broken（分片存在但主/bak 都读不出来）才必须拒绝判重——那里面可能有同名书。
+  const broken = (index.incomplete || []).filter((x) => !x || x.reason !== 'missing');
+  if (broken.length) {
     return json({ error: '索引分片不完整，暂时无法判重/新建；请先刷新书架触发自愈' }, 503);
   }
   if (Number(index.shards) > IDX_SHARD_CAP) {
@@ -184,7 +189,7 @@ function normalizeBookInput(body) {
     chapters: Array.isArray(b.chapters) ? b.chapters.slice(0, CHAPTER_MAX) : [],
     author: safeStr(b.author, 60),
     note: safeStr(b.note, 500),
-    tags: Array.isArray(b.tags) ? b.tags.map((t) => safeStr(t, 30)).filter(Boolean).slice(0, TAG_MAX) : [],
+    tags: Array.isArray(b.tags) ? Array.from(new Set(b.tags.map((t) => safeStr(t, 30)).filter(Boolean))).slice(0, TAG_MAX) : [],
     wordCount: Number.isFinite(wc) ? Math.max(0, Math.floor(wc)) : 0,
     cleanVer: Number.isInteger(cv) && cv > 0 ? cv : 1,
     pinned: !!b.pinned,
@@ -208,10 +213,18 @@ async function createBookRecord(store, input) {
     pinned: input.pinned,
     status: 'creating',
     chapters: chTable,
+    chapterCount: chTable.length,
   };
   // 新 id 的首次写：此刻盘上还没有这本书，不存在「并发读—改—写」面 → 刻意**不**走 mutateMeta
   // （CAS 只会白花一次读）。同类的首发路径见 apiPutChapter / apiBlob 等。
-  await Promise.all([store.putText(KEY.book(id), JSON.stringify(meta)), putStatus(store, id, 'creating')]);
+  // 先落 meta 再落副档；副档失败时把刚写的 meta 删掉，避免返回 500 却留下无人认领的草稿。
+  await store.putText(KEY.book(id), JSON.stringify(meta));
+  try {
+    await putStatus(store, id, 'creating');
+  } catch (e) {
+    await store.delete(KEY.book(id)).catch(() => {});
+    throw e;
+  }
   return json({ ok: true, duplicate: false, id, chapterKeys: chTable.map((c) => c.key) });
 }
 

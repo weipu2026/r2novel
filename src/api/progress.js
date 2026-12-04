@@ -22,12 +22,15 @@ async function apiProgressGet(store, id) {
   // 已软删/已硬删的书不得把残留进度当成「可读状态」返回（第二轮 P2）。不存在的进度
   // 仍走上面的空基线，保持老客户端行为；只有「确实有进度但书已不在架」才 404。
   // 用只读 root 的判定，避免 GET 进度顺手触发 v1 迁移/重建（读请求不产生写副作用）。
+  // ⚠️ root 缺失/损坏时 indexHasRoot 返回 false/null，不能把「索引暂时读不出」直接当成
+  // 「书已删除」：meta.status='ready' 且不在回收站时，书很可能只是 root 指针滞后。此时
+  // 放行进度读取（真值文件仍受登录态保护），宁可多返回一次，不能把在架书的进度变 404。
   const onShelf = await indexHasRoot(store, id);
   if (!onShelf) {
     const meta = await readBook(store, id).catch(() => null);
-    if (!meta || meta.status === 'ready' || (await inTrash(store, id))) {
-      return json({ error: '书不存在或已删除' }, 404);
-    }
+    if (!meta) return json({ error: '书不存在或已删除' }, 404);
+    if (await inTrash(store, id)) return json({ error: '书不存在或已删除' }, 404);
+    if (meta.status !== 'ready') return json({ error: '书不存在或已删除' }, 404);
   }
   try {
     return json(JSON.parse(t));
@@ -144,7 +147,13 @@ async function apiProgressPut(req, store, id) {
       data = { ...data, ch: mch };
       const cur = await getWithEtag(store, KEY.progress(id));
       if (cur && cur.etag) {
-        await putIf(store, KEY.progress(id), JSON.stringify(data), cur.etag).catch(() => null);
+        const curProg = tryParseJson(cur.text);
+        const curAt = curProg ? Number(curProg.updatedAt) || 0 : 0;
+        // 读—写之间的 etag 只保证「还是同一版」，不保证「没有更新的进度」；
+        // 若盘上已经比本次写入新，clamp 只会把新位置覆盖回旧比例，必须放弃。
+        if (curAt <= (Number(data.updatedAt) || 0)) {
+          await putIf(store, KEY.progress(id), JSON.stringify(data), cur.etag).catch(() => null);
+        }
       }
     }
     const cur = book.prog;

@@ -32,7 +32,9 @@ async function apiBatchBooks(req, store) {
   if (!['addTags', 'removeTags', 'setTags', 'setFinished', 'delete'].includes(action)) {
     return json({ error: '未知操作' }, 400);
   }
-  const tags = Array.isArray(body.tags) ? body.tags.map((t) => safeStr(t, 30)).filter(Boolean).slice(0, TAG_MAX) : [];
+  const tags = Array.isArray(body.tags)
+    ? Array.from(new Set(body.tags.map((t) => safeStr(t, 30)).filter(Boolean))).slice(0, TAG_MAX)
+    : [];
   // setTags 允许空数组（清空标签），其余两种必须给非空标签
   if (action !== 'setTags' && action !== 'setFinished' && action !== 'delete' && !tags.length) {
     return json({ error: '请填写标签' }, 400);
@@ -183,7 +185,6 @@ async function apiBatchBooks(req, store) {
   // 每本「读—改—写」走 CAS（20 本并行）：与旧的 readBook + putText **同为 2 个子请求/本**，
   // 子请求预算不变（见下方预扣注释），但消掉了「两条并发批量互相吃字段」——旧写法无条件整份覆盖，
   // 后写者吃掉前者的改动（表现为「刚打的标签少了一个」）。
-  const now = Date.now();
   const patches = new Map();
   const results = await Promise.all(
     targets.map((id) =>
@@ -200,7 +201,7 @@ async function apiBatchBooks(req, store) {
         } else if (action === 'setFinished') {
           meta.finished = !!body.finished;
         }
-        meta.updatedAt = now;
+        meta.updatedAt = Date.now();
         return { out: { tags: Array.isArray(meta.tags) ? meta.tags : [], finished: !!meta.finished, updatedAt: meta.updatedAt } };
       }, null, 2) // tries=2：批量路径的重试读/写要计入子请求预算（每本预算按 1 读 1 写预扣，
       // 3 次重试撞满会翻倍越顶；2 次在「宁可早失败」与预算安全之间取平衡，失效方向安全）
@@ -306,15 +307,16 @@ async function apiTagsList(store, req) {
   }
 
   const fp = await idxFingerprint(store, probe.raw);
-  const etag = fp ? etagOf(fp) : null; // 标签清单只取决于索引，没有 trashDays 这类 salt
+  const cacheKey = fp ? fp + '|tv2' : null; // 响应结构版本：字段/语义变化时递增
+  const etag = fp ? etagOf(fp, 'tv2') : null; // 标签清单只取决于索引，没有 trashDays 这类 salt
   if (etag && ifNoneMatch(req, etag)) return notModified(etag);
 
-  const memoBody = memoGet('tags', fp);
+  const memoBody = cacheKey ? memoGet('tags', cacheKey) : null;
   if (memoBody != null) return tagsResp(memoBody, etag);
 
-  const l2Body = await l2Get('tags', fp);
+  const l2Body = cacheKey ? await l2Get('tags', cacheKey) : null;
   if (l2Body != null) {
-    memoSet('tags', fp, l2Body);
+    memoSet('tags', cacheKey, l2Body);
     return tagsResp(l2Body, etag);
   }
 
@@ -325,7 +327,7 @@ async function apiTagsList(store, req) {
   }
   const m = new Map();
   for (const b of index.books || []) {
-    const tagsOfBook = Array.isArray(b.tags) ? b.tags : [];
+    const tagsOfBook = Array.isArray(b.tags) ? Array.from(new Set(b.tags)) : [];
     for (const t of tagsOfBook) m.set(t, (m.get(t) || 0) + 1);
   }
   const tags = Array.from(m.entries())
@@ -333,8 +335,10 @@ async function apiTagsList(store, req) {
     .map(([tag, count]) => ({ tag, count }));
 
   const body = JSON.stringify({ tags, total: tags.length });
-  memoSet('tags', fp, body);
-  await l2Put('tags', fp, body);
+  if (cacheKey) {
+    memoSet('tags', cacheKey, body);
+    await l2Put('tags', cacheKey, body);
+  }
   return tagsResp(body, etag);
 }
 
@@ -397,7 +401,6 @@ async function apiTagsMerge(req, store) {
   }
   if (!targets.length) return json({ ok: true, updated: 0, remaining: hit.length });
   // 每本「读—改—写」走 CAS（并行；子请求数与旧 readBook + putText 相同，见上方预扣注释）
-  const now = Date.now();
   const patches = new Map();
   const results = await Promise.all(
     targets.map((b) =>
@@ -414,7 +417,7 @@ async function apiTagsMerge(req, store) {
           if (!next.includes(t)) next.push(t);
         }
         meta.tags = next.slice(0, TAG_MAX);
-        meta.updatedAt = now;
+        meta.updatedAt = Date.now();
         return { out: { tags: meta.tags, updatedAt: meta.updatedAt } };
       }, null, 2) // tries=2：同 apiBatchBooks —— 批量路径重试开销计入子请求预算
     )

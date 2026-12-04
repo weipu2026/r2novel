@@ -59,9 +59,11 @@ async function inTx(storeName, mode, fn) {
 }
 
 export const offline = {
-  async saveBook(meta) {
+  async saveBook(meta, opts = {}) {
+    const complete = opts.complete !== false;
+    const missing = Number(opts.missing) || 0;
     await inTx('books', 'readwrite', (os) => {
-      os.put({ bookId: meta.id, title: meta.title, cleanVer: meta.cleanVer || 1, wordCount: meta.wordCount || 0, chapterCount: meta.chapters.length, chapters: meta.chapters.map((c) => ({ key: c.key, title: c.title })), at: Date.now() });
+      os.put({ bookId: meta.id, title: meta.title, cleanVer: meta.cleanVer || 1, wordCount: meta.wordCount || 0, chapterCount: meta.chapters.length, complete, missing, chapters: meta.chapters.map((c) => ({ key: c.key, title: c.title })), at: Date.now() });
     });
   },
   async getBook(bookId) {
@@ -79,7 +81,9 @@ export const offline = {
   },
   async getChapter(bookId, chKey) {
     const r = await inTx('chapters', 'readonly', (os, p) => p(os.get([bookId, chKey])));
-    return r ? r.text : null;
+    // 空串不是可读正文：downloadCurrent 对拉取失败的章曾写入 '' 占位，若这里原样返回，
+    // 断网时会渲染出一片空白而不是走「本章加载失败，点按重试」；老缓存也一并按缺失处理。
+    return r && typeof r.text === 'string' && r.text.length ? r.text : null;
   },
   async listBookKeys(bookId) {
     return inTx('chapters', 'readonly', (os, p) => {
@@ -94,6 +98,17 @@ export const offline = {
     });
     await inTx('books', 'readwrite', (os) => {
       os.delete(bookId);
+    });
+  },
+  /** 删除当前书目已不再引用的旧章（重洗后 key 变了）。先写新章、再 saveBook、最后裁剪：
+   *  任何一步失败都保留旧副本，不会出现「旧缓存已删、新缓存没写」的整本丢失窗口。 */
+  async pruneChapters(bookId, keepKeys) {
+    const keep = new Set(keepKeys || []);
+    const keys = (await this.listBookKeys(bookId)) || [];
+    const stale = keys.filter((k) => !keep.has(k));
+    if (!stale.length) return;
+    await inTx('chapters', 'readwrite', (os) => {
+      for (const k of stale) os.delete(k);
     });
   },
   /** 删除单章缓存：服务端 404（章节已删）时调用，避免反复命中旧正文 */
@@ -120,7 +135,17 @@ export const offline = {
     }
     // cleanVer 是入队那一刻该书的内容版本（L17）：离线期间书被编辑/重洗过 → 回网时章号已失去
     // 意义，服务端凭它丢弃这条陈旧进度（否则会用旧章号覆盖掉编辑后的进度，表现为"进度±1"）。
-    const rec = { bookId, ch: p.ch, ratio: p.ratio, updatedAt: p.updatedAt, cleanVer, at };
+    // baseAt（若在线时读到过基线）让服务端用**服务端时间轴**判新旧；没有基线才退回 updatedAt
+    // （客户端时钟）。两者都不是时才是无条件覆盖的旧客户端语义。
+    const rec = {
+      bookId,
+      ch: p.ch,
+      ratio: p.ratio,
+      updatedAt: p.updatedAt,
+      ...(p.baseAt !== undefined && Number.isFinite(Number(p.baseAt)) ? { baseAt: Number(p.baseAt) } : {}),
+      cleanVer,
+      at,
+    };
     await inTx('progQueue', 'readwrite', (os) => {
       for (const k of drop) os.delete(k);
       os.put(rec);
@@ -149,11 +174,21 @@ export const offline = {
       try {
         // 把原写入时间与内容版本一并上送（L6/L17）：服务端据此丢弃"比盘上更旧"的迟到进度，
         // 以及"书已被编辑过"的失效章号——离线队列的回放不再能回退进度。
-        await send(r.bookId, { ch: r.ch, ratio: r.ratio, updatedAt: r.updatedAt, cleanVer: r.cleanVer });
+        await send(r.bookId, {
+          ch: r.ch,
+          ratio: r.ratio,
+          updatedAt: r.updatedAt,
+          ...(r.baseAt !== undefined ? { baseAt: r.baseAt } : {}),
+          cleanVer: r.cleanVer,
+        });
         await inTx('progQueue', 'readwrite', (os) => os.delete(r.at));
         ok++;
-      } catch {
-        /* 下次再试 */
+      } catch (e) {
+        // 404 = 书已删除/从未存在：这条进度永远不可能成功，继续留着只会每次联网重试。
+        // 其他错误（超时/5xx/离线）保留，下次再试。
+        if (e && e.status === 404) {
+          await inTx('progQueue', 'readwrite', (os) => os.delete(r.at)).catch(() => {});
+        }
       }
     }
     return ok;

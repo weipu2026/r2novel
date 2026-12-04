@@ -601,7 +601,9 @@ test('P3-5 插章/改章的正文落盘都在 CAS 成功之后', () => {
   const ins = src.indexOf('async function apiInsertChapter(');
   const insBody = src.slice(ins, src.indexOf('\nasync function', ins + 10));
   const insCas = insBody.indexOf('const m = await mutateMeta(');
-  const insPut = insBody.indexOf('await store.putText(KEY.text(id, key), content)');
+  // 取**最后一处**：opId 幂等回放分支会在 CAS 前补写已存在章的正文（那一章上一轮已提交，
+  // 不是「先落盘再建条目」）；新增章的主落盘仍必须严格在 CAS 之后。
+  const insPut = insBody.lastIndexOf('await store.putText(KEY.text(id, key), content)');
   assert.ok(insCas > 0 && insPut > insCas, '插章正文必须 CAS 后才落盘');
   assert.match(insBody, /return json\(\{ error: '正文写入失败，请重试' \}, 409\);/, '落盘失败要单独报 409（不得静默成功：章已入表而正文缺失 → 阅读 404）');
   const pat = src.indexOf('async function apiPatchChapter(');
@@ -722,5 +724,7 @@ test('P3-11 两处惰性清理的同源门控语义一致（都要求 positive s
   const t = src.indexOf('async function apiTrashList(');
   assert.match(src.slice(t, t + 1200), /req && req\.headers\.get\('sec-fetch-site'\) === 'same-origin'/, '回收站 sweep 门控');
   const b = src.indexOf('async function apiBookMeta(');
-  assert.match(src.slice(b, b + 1200), /const maySweep = req && req\.headers\.get\('sec-fetch-site'\) === 'same-origin';/, '孤儿清扫门控（与 trash 侧逐字一致，不吃 !req 兜底）');
+  const bEnd = src.indexOf('async function apiPatchBook(', b);
+  assert.ok(b >= 0 && bEnd > b, 'apiBookMeta 函数体必须可定位');
+  assert.match(src.slice(b, bEnd), /const maySweep = req && req\.headers\.get\('sec-fetch-site'\) === 'same-origin';/, '孤儿清扫门控（与 trash 侧逐字一致，不吃 !req 兜底）');
 });

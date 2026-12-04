@@ -389,11 +389,28 @@ async function ceDelete(ch) {
   }
 }
 
+/** 插章幂等令牌（P3）：同一「书 + 当前章表 + 插入位」的重复点击派生同一个 16 位 hex。
+ *  服务端用 'i'+opId 作章 key；publish/响应丢失后重试不会插出第二根空章。
+ *  成功插入后 refreshCeFromServer 会更新 ceState.chapters → 下一次有意插入得到新令牌。 */
+function ceInsertOpId(afterKey) {
+  const s = `${ceState.id || ''}|${afterKey || ''}|${ceState.chapters.map((c) => c.key).join(',')}`;
+  let h1 = 2166136261;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 16777619);
+    h2 = Math.imul(h2 ^ c, 2246822507);
+  }
+  return (h1 >>> 0).toString(16).padStart(8, '0') + (h2 >>> 0).toString(16).padStart(8, '0');
+}
+
 async function ceInsert(afterKey) {
   const gen = ceGen; // 捕获本次操作所属的世代：await 之后的写以它为判据
   ceBusy('插入中…', gen);
   try {
-    const body = afterKey ? { after: afterKey, title: '新章', content: '' } : { title: '新章', content: '' };
+    const body = afterKey
+      ? { after: afterKey, title: '新章', content: '', opId: ceInsertOpId(afterKey) }
+      : { title: '新章', content: '', opId: ceInsertOpId(null) };
     const r = await api.insertChapter(ceState.id, body);
     if (ceAliveAt(gen)) ceState.dirty = true; // #145 P3-12a：同 P2-8 家族，迟到写不碰下一弹层
     // #144 P2-8：插入请求已成功（章已在服务端落位），随后的刷新失败**必须分段报错**——

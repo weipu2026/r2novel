@@ -29,8 +29,28 @@ export class ApiError extends Error {
   }
 }
 
+const REQUEST_TIMEOUT = 20000; // 普通 JSON 请求；上传类在调用处单独放宽
+
+function timedSignal(ms) {
+  if (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) return AbortSignal.timeout(ms);
+  const ctl = new AbortController();
+  setTimeout(() => ctl.abort(), ms);
+  return ctl.signal;
+}
+
 async function request(path, opts = {}) {
-  const res = await fetch(path, { credentials: 'same-origin', ...opts });
+  const { timeout = REQUEST_TIMEOUT, ...init } = opts;
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), timeout);
+  let res;
+  try {
+    res = await fetch(path, { credentials: 'same-origin', ...init, signal: init.signal || ctl.signal });
+  } catch (e) {
+    if (e && e.name === 'AbortError') throw new ApiError(0, '请求超时，请检查网络后重试');
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
   if (res.status === 401 && !path.startsWith('/api/login')) throw new ApiError(401, 'unauthorized');
   // 2026-12-03 复查 P2：旧实现 r.json().catch(() => ({})) 会把「200 + 非法 JSON」
   // 吞成空对象，书架随即被当成空库并覆盖本地快照——看起来像整库丢失。
@@ -62,7 +82,10 @@ export const api = {
   books: () => request('/api/books'),
   bookMeta: (id) => request('/api/books/' + encodeURIComponent(id)),
   chapter(id, key, cleanVer) {
-    return fetch(`/api/books/${encodeURIComponent(id)}/chapters/${encodeURIComponent(key)}?v=${cleanVer}`, { credentials: 'same-origin' }).then((r) => {
+    return fetch(`/api/books/${encodeURIComponent(id)}/chapters/${encodeURIComponent(key)}?v=${cleanVer}`, {
+      credentials: 'same-origin',
+      signal: timedSignal(REQUEST_TIMEOUT),
+    }).then((r) => {
       if (r.status === 401) throw new ApiError(401, 'unauthorized');
       if (!r.ok) throw new ApiError(r.status, 'HTTP ' + r.status);
       return r.text();
@@ -78,6 +101,7 @@ export const api = {
       method: 'POST',
       headers: { 'content-type': 'application/json', ...(gzip ? { 'x-content-gzip': '1' } : {}) },
       body,
+      timeout: 120000,
     });
   },
   async putRaw(id, bytes) {
@@ -86,6 +110,7 @@ export const api = {
       method: 'PUT',
       headers: gzip ? { 'x-content-gzip': '1' } : {},
       body,
+      timeout: 180000,
     });
   },
   publish: (id) => request(`/api/books/${encodeURIComponent(id)}/publish`, { method: 'POST' }),
@@ -116,7 +141,10 @@ export const api = {
   purgeTrash: (id) => request(`/api/trash/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   clearTrash: () => request('/api/trash?action=clear', { method: 'POST' }),
   async rawBytes(id) {
-    const res = await fetch(`/api/books/${encodeURIComponent(id)}/raw`, { credentials: 'same-origin' });
+    const res = await fetch(`/api/books/${encodeURIComponent(id)}/raw`, {
+      credentials: 'same-origin',
+      signal: timedSignal(60000),
+    });
     if (res.status === 401) throw new ApiError(401, 'unauthorized');
     if (!res.ok) throw new ApiError(res.status, 'HTTP ' + res.status);
     return new Uint8Array(await res.arrayBuffer());
@@ -261,10 +289,18 @@ export function mergeProg(book, p) {
   if (!book || !p || !p.updatedAt) return book;
   const ch = Number(p.ch);
   if (!(ch > 0)) return book; // 脏镜像（没章号）不参与合并
-  if (book.prog && (Number(book.prog.updatedAt) || 0) >= Number(p.updatedAt)) return book;
+  // baseAt 是服务端时间轴；优先用它比较，避免客户端时钟偏差让旧进度压过新进度。
+  const at = Number(p.baseAt ?? p.updatedAt) || 0;
+  const oldAt = Number(book.prog && (book.prog.baseAt ?? book.prog.updatedAt)) || 0;
+  if (book.prog && oldAt >= at) return book;
   return {
     ...book,
-    prog: { ch, ratio: Math.min(1, Math.max(0, Number(p.ratio) || 0)), updatedAt: Number(p.updatedAt) || 0 },
+    prog: {
+      ch,
+      ratio: Math.min(1, Math.max(0, Number(p.ratio) || 0)),
+      updatedAt: Number(p.updatedAt) || 0,
+      baseAt: Number(p.baseAt ?? p.updatedAt) || 0,
+    },
   };
 }
 

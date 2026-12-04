@@ -32,13 +32,40 @@ let upP = null;
  *  无条件切视图的后果是「上传页凭空出现」或「两个 .view 纵向同屏」（openBook 尾部裸揭阅读页）。
  *  语义：**最后一次用户意图胜出**，晚到的旧意图一律作废。 */
 let viewSeq = 0;
+/** 阅读页历史栈：手机实体返回/侧滑返回必须回书架，而不是退出 PWA。
+ *  只压 state，不改 URL —— 私人书库的 book id 不该出现在地址栏/分享链接里。
+ *  readerBackPending 同时防「连点两次返回」把书架那一层也弹掉。 */
+let readerBackPending = false;
+/** 在途 openRead 的世代号：开书前就要压历史层（meta/进度还没回来时系统返回也必须可消费），
+ *  返回/登出/切视图必须让在途 openBook 整体作废，不能晚到再揭阅读页。 */
+let readOpenSeq = 0;
+
+function pushReaderHistory() {
+  if (typeof history === 'undefined') return;
+  if (history.state && history.state.r2 === 'read') return;
+  try {
+    history.pushState({ r2: 'read' }, '');
+  } catch {
+    /* 极老 WebView 不支持 History API：退回原来的「顶部返回」路径 */
+  }
+}
+
+function clearReaderHistory() {
+  readerBackPending = false;
+  if (typeof history === 'undefined') return;
+  try {
+    if (history.state && history.state.r2 === 'read') history.replaceState(null, '');
+  } catch {
+    /* 忽略：没有 History API 时本来也没有可清理的层 */
+  }
+}
 
 function ensureReader() {
   if (!readerP) {
     readerP = import('./reader.js')
       .then((m) => {
         readerMod = m;
-        m.bindReader(els.readRoot, onNavBack);
+        m.bindReader(els.readRoot, onNavBack, pushReaderHistory);
         // #145 P2-3：reader 内 401 的统一收敛出口（下载/导出/翻章）—— 与 handleAuth 同一终点
         m.setOnExpire(() => expireSession());
         // P1-4：阅读器不再自己裸揭阅读页，视图切换统一由宿主收口（见 reader.js setShowView）
@@ -59,6 +86,10 @@ function ensureReader() {
  *  重置回默认」。而 resetPref 不写 localStorage，刷新页面旧设置又回来 —— 表现为「设置时灵
  *  时不灵」。偏好复位只属于登出，见 finishLogout 里的显式调用。 */
 function closeReaderIfLoaded() {
+  // 登出/会话过期时先清掉阅读页历史层：否则下一次「返回」会把已经登出的用户
+  // 送回书架，盖住登录页（历史层属于上一会话）。
+  readOpenSeq++; // 让还在 await 的 openRead 作废（不能等它晚到再把阅读页揭出来）
+  clearReaderHistory();
   if (!readerMod) return;
   readerMod.closeReader();
 }
@@ -205,6 +236,14 @@ export function init() {
     els[v] = $('#view-' + v);
   });
   els.readRoot = $('#view-read');
+  // 刷新/重开时应用总是落在书架或登录页：清掉上次残留的「阅读中」历史层，
+  // 避免一次返回把不存在的阅读页当成当前页处理。
+  try {
+    if (history.state && history.state.r2 === 'read') history.replaceState(null, '');
+  } catch {
+    /* 无 History API */
+  }
+  window.addEventListener('popstate', onPopState);
   els.loginPwd = $('#loginPwd');
   els.loginBtn = $('#loginBtn');
   els.loginErr = $('#loginErr');
@@ -228,6 +267,10 @@ export function init() {
   els.tagCloud = $('#tagCloud');
   els.authorCloud = $('#authorCloud');
   els.readFilter = $('#readFilter');
+  els.specialFilter = $('#specialFilter');
+  els.specialMenu = $('#specialMenu');
+  els.authorRow = $('#authorRow');
+  els.tagRow = $('#tagRow');
   els.filterNote = $('#filterNote');
   els.loadMoreBtn = $('#loadMoreBtn');
   els.trashCount = $('#trashCount');
@@ -370,6 +413,19 @@ export function init() {
 }
 
 function onNavBack(id) {
+  // 阅读页有自己的一层历史：顶部返回与系统返回走同一条路。
+  // 顶部按钮已经 saveProgress（reader.js），这里只消费历史层，真正收尾由 popstate 做。
+  if (readerBackPending) return;
+  if (typeof history !== 'undefined' && history.state && history.state.r2 === 'read') {
+    readerBackPending = true;
+    try {
+      history.back();
+      return;
+    } catch {
+      readerBackPending = false; // 极端环境不能 back：继续走同步收尾，别让返回键失灵
+    }
+  }
+  // 没有历史层（直接打开/旧 WebView）：保持原来的同步返回。
   // 先关掉阅读器再切视图：closeReader 清掉 state.book，让它挂在 document / window 上的
   // visibilitychange 与 pagehide 监听彻底停写。漏掉这一步 → 返回书架后切后台仍会写进度，
   // 且比例读的是已 display:none 的正文区（scrollHeight 与 clientHeight 同为 0），
@@ -382,6 +438,30 @@ function onNavBack(id) {
   // 用户会觉得「读了半天，进度没动」。随后的 loadShelf() 只做多设备校正。
   syncLocalProg(id);
   loadShelf().catch(() => {});
+}
+
+/** 系统返回键 / 侧滑返回：先关浮层（返回一次只关一层），再退出阅读页。
+ *  浮层消费掉的那层历史要补回来，否则用户关掉目录后就回不到「阅读中」这一层了。 */
+function onPopState() {
+  if (els.readRoot.classList.contains('hidden')) {
+    readerBackPending = false;
+    // 用户退出阅读器后又用浏览器的「前进」回到阅读页历史项，或开书还在 meta/进度
+    // 请求中就被系统返回：视图仍是书架，必须作废在途 openBook 并清掉这条历史，
+    // 否则它晚到会把阅读页重新揭出来，且没有历史层可回。
+    closeReaderIfLoaded();
+    return;
+  }
+  if (readerMod && readerMod.closeTopLayer && readerMod.closeTopLayer()) {
+    pushReaderHistory();
+    readerBackPending = false;
+    return;
+  }
+  // 顶部返回已经保存过；系统返回没经过 reader 的出口，先补一次落盘。
+  const id = readerBackPending
+    ? (readerMod && readerMod.getCurrentBookId ? readerMod.getCurrentBookId() : '')
+    : (readerMod && readerMod.saveProgressNow ? readerMod.saveProgressNow() : '');
+  readerBackPending = false;
+  onNavBack(id);
 }
 
 /** 用本设备的进度镜像合并书架条目（只取更新的一方，判据见 store.mergeProg）。
@@ -709,10 +789,12 @@ async function loadShelf(data) {
   renderShelf();
 }
 
-/** 搜索命中的字段集（#147 A）：书名 / 作者 / 备注 / 标签。
+/** 搜索命中的字段集：书名 / 作者 / 标签。
+ *  备注不进书架索引（见 openEditModal 的说明），所以这里也不能把 b.note 算进去：
+ *  本地会话可能靠乐观值搜到刚改过的那本书，刷新/换设备后却搜不到，语义不一致。
  *  用 \u0001 拼接而不是空格：空格拼接会让「名 作者」这类查询跨字段命中（书名尾部 + 作者头部）。 */
 function matchTerms(b, terms) {
-  const hay = [b.title || '', b.author || '', b.note || '', ...(b.tags || [])].join('\u0001').toLowerCase();
+  const hay = [b.title || '', b.author || '', ...(b.tags || [])].join('\u0001').toLowerCase();
   return terms.every((t) => hay.includes(t));
 }
 
@@ -816,6 +898,7 @@ function renderShelf() {
   const list = sortedBooks(filteredBooks());
   els.filterNote.textContent = ui.q || ui.tag || ui.author || ui.finished || ui.readState || ui.star ? `筛选出 ${list.length} 本` : '';
   renderReadFilter();
+  renderSpecialFilter();
   renderAuthorCloud();
   renderTagCloud();
   renderGrid(list);
@@ -872,9 +955,9 @@ function tagCounts() {
   if (tagCache) return tagCache;
   const m = new Map();
   for (const b of books) {
-    for (const t of b.tags || []) m.set(t, (m.get(t) || 0) + 1);
+    for (const t of new Set(b.tags || [])) m.set(t, (m.get(t) || 0) + 1);
   }
-  tagCache = Array.from(m.entries()).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'zh')).slice(0, 12);
+  tagCache = Array.from(m.entries()).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'zh'));
   return tagCache;
 }
 
@@ -902,6 +985,7 @@ function renderReadFilter() {
     b.type = 'button';
     b.textContent = label;
     b.classList.toggle('on', !!on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
     b.addEventListener('click', act);
     return b;
   };
@@ -949,10 +1033,9 @@ function renderAuthorCloud() {
   // 只有一个作者且**没在筛**时不渲染（筛了等于没筛，白占一行）。
   // 但正在筛时必须渲染：卡片菜单「只看该作者」在单作者书架上也点得到，行不出现的话
   // 用户既看不到自己在筛谁，也没有取消入口（只剩阅读状态行的「全部」）。
-  if (list.length < 2 && !ui.author) return;
-  // 前缀标签用自己的类，不复用 .tagcloud-sep：那个类在小屏被改成「隐形整行断行器」
-  // （flex-basis:100%; visibility:hidden），拿来当标签会直接看不见。
-  box.appendChild(docEle('span', 'cloud-label', '作者'));
+  const hide = list.length < 2 && !ui.author;
+  if (els.authorRow) els.authorRow.classList.toggle('hidden', hide);
+  if (hide) return;
   for (const [name, n] of list) {
     const b = document.createElement('button');
     b.type = 'button';
@@ -969,92 +1052,111 @@ function renderAuthorCloud() {
   }
 }
 
-/** 分类导航栏：星标（独立维度）+ 状态频道（完结/连载中）+ 全部标签 chips。
- * 星标放这行行首而非阅读状态行（2026-09-13）：手机端「★星标 / 完结 / 连载中」三个
- * 「组织动作」正好凑一行（分隔符在手机断点改整行断行，标签从下一行起排），
- * 阅读状态行只剩 全部/未读/在读/已读完，一行放得下。逻辑不变：仍是自己的开关，
- * 「全部」总重置（renderReadFilter）照旧把它清掉。 */
-function renderTagCloud() {
-  const cloud = els.tagCloud;
-  cloud.innerHTML = '';
+/** 作品维度快捷筛：★星标 / 完结 / 连载中。
+ * 收在工具行的「作品」details 弹层里，不再混进状态行——三行筛选的每行只留自己的维度。
+ * 「全部」总重置（renderReadFilter）照旧把这三个维度一起清掉。 */
+function renderSpecialFilter() {
+  const box = els.specialMenu;
+  if (!box) return;
+  box.innerHTML = '';
   const mk = (label, on) => {
     const b = document.createElement('button');
     b.type = 'button';
     b.textContent = label;
     b.classList.toggle('on', !!on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
     return b;
   };
-  const stateBtn = (label, val) => {
-    const b = mk(label, ui.finished === val);
-    b.addEventListener('click', () => {
-      ui.finished = ui.finished === val ? '' : val;
-      ui.page = 1;
-      renderShelf();
-    });
-    cloud.appendChild(b);
+  const close = () => {
+    if (els.specialFilter) els.specialFilter.open = false;
   };
-  // 注：「全部」总重置按钮已挪到阅读状态筛选行（renderReadFilter）——
-  // 由它统一清除 tag / finished / readState / star 四个维度，避免两处「全部」语义打架。
   // 星标是独立维度（一本「已读完」的书同样可以打星），不走互斥切换、自己管开关。
   // 计数为 0 也常驻显示——藏起来用户就不知道有这功能，也就永远不会去标星。
   const starBtn = mk(`★ 星标 ${readCounts().star}`, ui.star);
   starBtn.classList.add('star-chip');
+  starBtn.title = ui.star ? '取消星标筛选' : '只看星标书';
   starBtn.addEventListener('click', () => {
     ui.star = !ui.star;
     ui.page = 1;
+    close();
     renderShelf();
   });
-  cloud.appendChild(starBtn);
+  box.appendChild(starBtn);
+  const stateBtn = (label, val) => {
+    const b = mk(label, ui.finished === val);
+    b.title = ui.finished === val ? `取消${label}筛选` : `只看${label}的书`;
+    b.addEventListener('click', () => {
+      ui.finished = ui.finished === val ? '' : val;
+      ui.page = 1;
+      close();
+      renderShelf();
+    });
+    box.appendChild(b);
+  };
   stateBtn('完结', 'done');
   stateBtn('连载中', 'ongoing');
-  const tags = tagCounts();
-  if (tags.length) {
-    cloud.appendChild(docEle('span', 'tagcloud-sep', '·'));
-    // 折叠：默认只画前 TAG_CLOUD_MAX 个，其余收进「更多 N ▾」。
-    // 当前选中的标签即使排在窗口之外也强制画在最前——否则筛选生效了、界面上却
-    // 找不到是哪个标签在起作用，用户只会看到「书少了」而找不到原因。
-    let shown = ui.tagsMore ? tags : tags.slice(0, TAG_CLOUD_MAX);
-    if (!ui.tagsMore && ui.tag && !shown.some(([t]) => t === ui.tag)) {
-      const picked = tags.find(([t]) => t === ui.tag);
-      if (picked) shown = [picked, ...shown];
-    }
-    for (const [t, n] of shown) {
-      const b = mk(`${t} ${n}`, ui.tag === t);
-      b.addEventListener('click', () => {
-        ui.tag = ui.tag === t ? '' : t;
-        ui.page = 1;
-        renderShelf();
-      });
-      cloud.appendChild(b);
-    }
-    // 展开器本身不是筛选条件（不参与 .on），用虚线边框与实心 chip 区分（见 style.css）。
-    // 只重画标签云、不重跑 renderShelf：展开/收起不该带走已加载的网格。
-    const rest = tags.length - shown.length;
-    if (rest > 0 || ui.tagsMore) {
-      const more = mk(ui.tagsMore ? '收起 ▴' : `更多 ${rest} ▾`, false);
-      more.classList.add('tag-more');
-      more.setAttribute('aria-expanded', ui.tagsMore ? 'true' : 'false');
-      more.addEventListener('click', () => {
-        ui.tagsMore = !ui.tagsMore;
-        renderTagCloud();
-      });
-      cloud.appendChild(more);
-    }
+  if (els.specialFilter) {
+    const active = (ui.star ? 1 : 0) + (ui.finished ? 1 : 0);
+    els.specialFilter.querySelector('summary').textContent = active ? `作品 · ${active}` : '作品';
   }
 }
 
-/** 小工具：造 <tag class=...>text</tag> */
-function docEle(tag, cls, text) {
-  const el = document.createElement(tag);
-  if (cls) el.className = cls;
-  if (text != null) el.textContent = text;
-  return el;
+/** 标签筛选行：只画标签 chips；星标 / 完结 / 连载中已移到 #specialFilter。
+ *  标签为空时整行隐藏（作者行同理），避免只留下一个「标签：」空标题。 */
+function renderTagCloud() {
+  const cloud = els.tagCloud;
+  cloud.innerHTML = '';
+  const tags = tagCounts();
+  if (els.tagRow) els.tagRow.classList.toggle('hidden', !tags.length);
+  if (!tags.length) return;
+  const mk = (label, on) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = label;
+    b.classList.toggle('on', !!on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    return b;
+  };
+  // 折叠：默认只画前 TAG_CLOUD_MAX 个，其余收进「更多 N ▾」。
+  // tags 是**全量**排序结果（后端已去重；老数据即使重复也只按每本一次计数），
+  // 当前选中的标签即使排在窗口之外也强制画在最前——否则筛选生效了、界面上却
+  // 找不到是哪个标签在起作用，用户只会看到「书少了」而找不到原因。
+  let shown = ui.tagsMore ? tags.slice() : tags.slice(0, TAG_CLOUD_MAX);
+  if (ui.tag && !shown.some(([t]) => t === ui.tag)) {
+    const picked = tags.find(([t]) => t === ui.tag);
+    if (picked) shown = [picked, ...shown];
+  }
+  for (const [t, n] of shown) {
+    const b = mk(`${t} ${n}`, ui.tag === t);
+    b.addEventListener('click', () => {
+      ui.tag = ui.tag === t ? '' : t;
+      ui.page = 1;
+      renderShelf();
+    });
+    cloud.appendChild(b);
+  }
+  // 展开器本身不是筛选条件（不参与 .on），用虚线边框与实心 chip 区分（见 style.css）。
+  // 只重画标签云、不重跑 renderShelf：展开/收起不该带走已加载的网格。
+  const shownSet = new Set(shown.map(([t]) => t));
+  const rest = tags.filter(([t]) => !shownSet.has(t)).length;
+  if (rest > 0 || ui.tagsMore) {
+    const more = mk(ui.tagsMore ? '收起 ▴' : `更多 ${rest} ▾`, false);
+    more.classList.add('tag-more');
+    more.setAttribute('aria-expanded', ui.tagsMore ? 'true' : 'false');
+    more.addEventListener('click', () => {
+      ui.tagsMore = !ui.tagsMore;
+      renderTagCloud();
+    });
+    cloud.appendChild(more);
+  }
 }
 
 /* ---------- 上传表单的常用分类点选（方向2） ---------- */
 /** 解析逗号分隔的标签输入（全角/半角逗号皆可，去空白去空项）——唯一实现 */
 const parseTagInput = (v) =>
-  String(v == null ? '' : v).split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+  Array.from(new Set(
+    String(v == null ? '' : v).split(/[,，]/).map((s) => s.trim()).filter(Boolean)
+  )).slice(0, TAG_MAX);
 /** 按 input 当前值点亮/熄灭 container 里的标签 chips（on 状态随输入同步——唯一实现） */
 function syncChipsOn(container, input) {
   const have = new Set(parseTagInput(input.value));
@@ -1294,19 +1396,47 @@ function makeCard(b) {
  *  用户看到的是白屏。现在由 openBook 在书目到达后自己调 showView('read')（setShowView 注入）。 */
 async function openRead(id, card) {
   const t = ++viewSeq;
+  const myOpen = ++readOpenSeq;
   if (card) {
     card.classList.add('opening');
     card.setAttribute('aria-busy', 'true');
   }
   try {
+    // 从点击书卡到阅读页揭出之间隔着「加载 reader 模块 + meta + 进度」三个异步段；
+    // 历史层必须在这之前就压，否则其中任何一段按系统返回都会直接退出 PWA。
+    pushReaderHistory();
     const m = await ensureReader();
-    if (t !== viewSeq) return; // 期间已切视图 / 已改点另一本书（P1-4）
+    if (t !== viewSeq) {
+      if (myOpen === readOpenSeq) clearReaderHistory(); // 已切去别的视图：这层不能留在历史里
+      return; // 期间已切视图（P1-4）
+    }
+    if (myOpen !== readOpenSeq) return; // 返回/登出已作废本次打开
     await m.openBook(id);
+    if (myOpen !== readOpenSeq) return; // 返回/登出/切视图已作废本次打开
+    // openBook 自己会 showView('read')（因此上面的 t 已经推进），这里用「当前书」判定
+    // 本次打开是否真的落地，避免并发点两本书时给失败的那次也压历史层。
+    if (els.readRoot.classList.contains('hidden')) {
+      // 例：openBook 等数据期间用户切去上传页；不能把阅读层留在历史里。
+      clearReaderHistory();
+      return;
+    }
+    if (m.getCurrentBookId && m.getCurrentBookId() === id) {
+      pushReaderHistory();
+    }
   } catch (e) {
+    if (myOpen !== readOpenSeq) return; // 已被返回/登出/另一本书作废：不再补 toast 干扰当前视图
     if (handleAuth(e)) return; // expireSession → finishLogout 已完成视图切换（含回登录页）
     // 判据用「此刻是否还在阅读页」而不是令牌：openBook 内部那次 showView 自己也会推进令牌，
     // 拿 t !== viewSeq 判断会漏掉「已进阅读页但渲染失败」这一路，把用户留在白屏上。
-    if (!els.readRoot.classList.contains('hidden')) showView('shelf');
+    if (!els.readRoot.classList.contains('hidden')) {
+      // 阅读页已经揭出过（openBook 在 renderChapter 之前就会 showView），失败时必须
+      // 把 state / 浮层 / 历史层一起收掉，否则半开的阅读器会留在后台。
+      closeReaderIfLoaded();
+      showView('shelf');
+    } else {
+      // 开书前压的那层历史：meta/进度失败时还没进阅读页，必须独立收回。
+      clearReaderHistory();
+    }
     toast('打开失败：' + (e.message || e), 2500);
   } finally {
     if (card) {

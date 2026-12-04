@@ -247,7 +247,7 @@ test('diag：多本无主书逐本移入回收站，回收站条目一条不少�
   const t = await call(store, req('/api/trash', { cookie }));
   const got = t.data.books.map((b) => b.id).sort();
   assert.deepEqual(got, ids.slice().sort(), '5 本必须一条不少地进回收站（CAS 追加不得互相覆盖）');
-  assert.ok(t.data.books.every((b) => b.restorable), '进回收站的书都应可恢复');
+  assert.ok(t.data.books.every((b) => b.restorable === false), '未发布无主书不可恢复（恢复回书架只会是孤儿）');
 });
 
 test('diag 面板接线：无主书分组有整组按钮，且动作真的循环调用 deleteBook', () => {

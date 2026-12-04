@@ -59,7 +59,7 @@ test('F4：未捕获异常转 JSON 500 且错误信息可见（旧实现裸抛 �
 /* ── F2：save() 重放 patch 撞上并发软删 → 跳过而不是 500 ──
  * 交错（确定性注入）：A 改名的分片 CAS 写「失败一次」，失败前并发方 B 抢先软删了同一本书
  * → A 重放时书已不在盘面 map 里。旧实现 again.patch 抛「不在已加载分片」→ 500。 */
-test('F2：重放 patch 撞并发软删必须跳过（不得 500）', async () => {
+test('F2：重放 patch 撞并发软删必须回滚（不得 500）', async () => {
   const base = memStore();
   const cookie = await login(base);
   const { id } = await makeReadyBook(base, cookie, '重放甲', 2);
@@ -78,7 +78,8 @@ test('F2：重放 patch 撞并发软删必须跳过（不得 500）', async () =
     },
   };
   const r = await call(store, req(`/api/books/${id}`, { method: 'PATCH', cookie, body: { title: '改名' } }));
-  assert.equal(r.status, 200, '重放撞软删必须跳过（旧实现 again.patch 抛错 → 500）');
+  assert.equal(r.status, 409, '重放撞软删不能谎报编辑成功，客户端要回滚并刷新书架');
+  assert.match(String(r.data && r.data.error), /回收站/);
   // 软删语义保持：索引与书架都没有它，trash 里有
   const shelf = await call(base, req('/api/books', { cookie }));
   assert.equal(shelf.data.books.filter((x) => x.id === id).length, 0, '书应保持已删（软删赢下竞态）');
@@ -180,7 +181,8 @@ test('F6：bak 写 rejection 必须被接管（零 unhandledRejection）', async
       },
     };
     const r = await call(store, req(`/api/books/${id}`, { method: 'PATCH', cookie, body: { title: 'x' } }));
-    assert.equal(r.status, 500, '主片写失败应让请求失败');
+    assert.equal(r.status, 503, 'meta 已保存但索引未同步，必须返回可重试状态而非 500');
+    assert.equal(r.data.indexPending, true);
     await new Promise((r2) => setImmediate(r2));
     await new Promise((r2) => setImmediate(r2));
     assert.equal(unhandled.length, 0, 'bak 的 rejection 必须被接管（旧实现出现 unhandledRejection）');

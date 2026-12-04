@@ -7,17 +7,25 @@
  * 「字段从哪来」仍由各调用点决定（那才是真正的语义差异）。
  */
 import { CHAPTER_MAX } from '../shared-const.js';
+import { countWords } from '../shared-text.js';
 
 /** @param {{title:string, author:string, tags:string[], note:string, chapters:Array, words:number}} f
  *  chapters 为预览章节数组（取每章 title）；words 取预览实时维护的字数（唯一事实源） */
 export function buildBookPayload({ title, author, tags, note, chapters, words }) {
+  const included = (chapters || []).slice(0, CHAPTER_MAX);
+  // 超过单本上限时服务端只收前 CHAPTER_MAX 章；字数也必须按**实际收下的章**重算，
+  // 否则超限文件的 wordCount 会把被截掉章节的字数也算进去，书架永久虚高。
+  // 预览章节都带 content；只有测试/特殊调用没有 content 时才回退调用方传入的 words。
+  const wordCount = included.some((c) => typeof c?.content === 'string')
+    ? included.reduce((s, c) => s + countWords(c.content || ''), 0)
+    : (Number(words) || 0);
   return {
     title,
     author,
     tags,
     note,
-    chapters: (chapters || []).slice(0, CHAPTER_MAX).map((c) => c.title),
-    wordCount: words || 0,
+    chapters: included.map((c) => c.title),
+    wordCount,
     cleanVer: 1,
   };
 }

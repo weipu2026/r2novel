@@ -20,7 +20,7 @@ import {
   putIf,
 } from '../core/base.js';
 import { KEY, ORPHAN_BATCH, IDX_SAVE_TRIES, IDX_SHARD_MAX } from '../core/const.js';
-import { readBook, putStatus, readStatus } from '../store/book.js';
+import { readBook, putStatus } from '../store/book.js';
 import { indexEntryFromMeta } from '../store/entry.js';
 import { sweepOrphansBatch, sweepOrphans } from '../store/gc.js';
 import { openIndex } from '../store/open.js';
@@ -155,9 +155,23 @@ async function apiRawGet(store, id) {
   // 尚未进索引，但上传链路的重洗需要原件，按 meta.status 放行。
   if (!(await indexHasRoot(store, id))) {
     const meta = await readBook(store, id);
+    if (!meta) return json({ error: '原件不存在' }, 404);
     // 已软删的 creating 草稿：meta 仍是 creating，但回收站条目已存在，purge 随时会删原件。
     // 必须与章节/meta 一样 404，不能让直链继续读到「已删除」书的原件。
-    if (!meta || meta.status !== 'creating' || (await inTrash(store, id))) return json({ error: '原件不存在' }, 404);
+    if (await inTrash(store, id)) return json({ error: '原件不存在' }, 404);
+    if (meta.status === 'creating') {
+      // 草稿尚未进索引，上传链路的重洗需要原件，放行。
+    } else if (meta.status === 'ready') {
+      // root.map 滞后/损坏：ready 书先经全量索引确认仍在架，避免误判删除。
+      const full = await readIndex(store).catch(() => null);
+      if (!full || (Array.isArray(full.incomplete) && full.incomplete.length)) {
+        return json({ error: '索引暂不可用，请稍后重试' }, 503);
+      }
+      const exists = (full.books || []).some((b) => b.id === id);
+      if (!exists) return json({ error: '原件不存在' }, 404);
+    } else {
+      return json({ error: '原件不存在' }, 404);
+    }
   }
   const buf = await store.getBytes(KEY.raw(id));
   if (buf == null) return json({ error: '原件不存在' }, 404);
@@ -209,10 +223,39 @@ async function migrateProgress(store, id, map) {
 /**
  * 更新已有书章节表（DR-06）。POST /api/books/:id/chapters
  * body { op:'replace'|'append', chapters:[title...], wordCount?, cleanVer?, title?, author?, tags? }
- * - replace：章节表整体重建 key=1..n（客户端随后重传全部正文覆盖）；进度按同名标题尽力保留
+ * - replace：章节表整体重建（新章用 newId 生成新 key，客户端随后重传全部正文）；进度按同名标题尽力保留
  * - append ：旧章保留，新章 key 从旧章数+1 续接（连载补新章）
  * 都会置 status='creating'（publish 前暂不可读），cleanVer+1 使缓存失效。
  */
+/** replace 前的完整可恢复快照。
+ *
+ * replace 不再复用旧章表的 1..N key：新章一律用 newId()，旧正文在发布成功前保持原样。
+ * 快照只保留「rollback 需要恢复」的字段，不复制 pending / orphans 这类内部状态。
+ * 首次 replace 写进 meta.prev；后续 replace 保留最早的快照（原书），这样连续重试也不丢原书。
+ */
+function replaceSnapshot(meta) {
+  const chapters = Array.isArray(meta.chapters) ? meta.chapters : [];
+  const wc = Number(meta.wordCount);
+  const cv = Number(meta.cleanVer);
+  return {
+    title: meta.title,
+    author: meta.author,
+    note: meta.note,
+    tags: Array.isArray(meta.tags) ? meta.tags.slice() : [],
+    chapters: chapters.map((c) => ({
+      key: c.key,
+      title: c.title,
+      ...(Number.isFinite(Number(c.words)) ? { words: Math.max(0, Math.floor(Number(c.words))) } : {}),
+    })),
+    chapterCount: chapters.length,
+    wordCount: Number.isFinite(wc) ? Math.max(0, Math.floor(wc)) : 0,
+    cleanVer: Number.isInteger(cv) && cv > 0 ? cv : 1,
+    pinned: !!meta.pinned,
+    finished: !!meta.finished,
+    status: meta.status === 'ready' ? 'ready' : meta.status,
+  };
+}
+
 async function apiUpdateChapters(req, env, store, id) {
   const bj = await readJsonBody(req, 2 * 1024 * 1024);
   if (bj.err) return json({ error: bj.err }, bj.status);
@@ -240,29 +283,24 @@ async function apiUpdateChapters(req, env, store, id) {
   const meta = gotCh ? tryParseJson(gotCh.text) : null;
   if (!meta) return json({ error: '书不存在' }, 404);
   const oldCh = Array.isArray(meta.chapters) ? meta.chapters : [];
-  const oldTitles = oldCh.map((c) => c.title);
-  const now = Date.now();
+  // replace 的进度迁移必须使用**最终 CAS 成功那一版**的旧章表。入口这份快照只用于阶段 A
+  // 的活键保护；若在 CAS 前被并发 append/delete 改过，拿入口标题去匹配新表会迁移到错误章节。
+  let casOldTitles = null;
+  let casOldCount = 0;
+  // replace 会保留一份 meta.prev（原书快照）。这份快照里的旧 key 在 rollback 时还要复活，
+  // 阶段 A 的活键防御必须把它们也算进去，否则连续 replace 的第二次会把原书正文当孤儿删掉。
+  const backupKeys = Array.isArray(meta.prev?.chapters) ? meta.prev.chapters.map((c) => c.key) : [];
 
   // 阶段 A（副作用，只做一次）：先清一批孤儿正文释放 key 空间。删除幂等；清不掉的会留在
   // sweptA.left 里，由下面的变换**避让它们的 key**——否则新章正文会被后续 sweep 当成孤儿删掉，
   // 而章表仍引用它们 → 阅读 404（#139 实测：60 章 replace 成 10 章后直接 append 50 章，丢 24 章）。
-  // replace 的候选 = **仅**已登记的孤儿（被新表挤掉的旧章不在此清理，见下方 ⚠️）。
-  const newKeySet = op === 'append' ? null : new Set(chapters.map((_, i) => String(i + 1)));
-  // ⚠️ 第四轮审计 P1：这里**绝不能**把「被新表挤掉的旧章」放进待删集合。删除是副作用，
-  // 而 CAS（mutateMeta，下方阶段 C）随时可能因并发冲突返回 409 —— 那时章表一个字都没改、
-  // 仍引用着这些 key，正文却已被物理删掉（R2 删除不可逆）→ 书显示 N 章、点开 404，
-  // 而用户只看到一句「并发冲突，请重试」。
+  // replace 的新 key 是 newId()，不与旧 key 冲突；但阶段 A 仍需同时保护「当前表」与
+  // 「meta.prev 原书快照」引用的正文：后者在 rollback 时还要用。
+  const sweepLive = Array.from(new Set([...oldCh.map((c) => c.key), ...backupKeys]));
   // 正确做法：只清**已登记**的孤儿；被新表挤掉的旧章由阶段 C 的 cand 登记进 mm.orphans
   // （CAS 成功后才落盘），再由 publish / apiBookMeta 的惰性清扫删除。与 #144 P3 在
   // apiDeleteChapter 里「删正文挪到 CAS 之后」是同一条纪律。
   const preKeys = new Set(Array.isArray(meta.orphans) ? meta.orphans : []);
-  // 活键 = 清完后**仍会被章表引用**的 key：append=现有章（一本都不删）；replace=新表 key。
-  // 传给 sweepOrphansBatch 让「活键防御」在这条路径也生效（F2，见该函数注释）。
-  // R150 P3-3：replace 的活键必须取**新旧并集**。CAS 成功前盘上仍是旧章表；若历史脏数据存在
-  // orphans ∩ chapters 重叠，只按新表算活键会把旧表仍在引用的正文在 CAS **之前**物理删掉，
-  // 随后 409（并发冲突）也回滚不了正文 —— 书显示旧章数、点开 404。并集只让本轮少删几个
-  //（多留的对象由后续 sweep 收口），方向保守。
-  const sweepLive = newKeySet ? Array.from(newKeySet).concat(oldCh.map((c) => c.key)) : oldCh.map((c) => c.key);
   // ⚠️ 上限一律 ORPHAN_BATCH，append 也不例外（2026-10-06 审计 P1-4）。曾对 append 传
   // Infinity「一次清完」，但每章一次 store.delete 就是一个**子请求**：300 章书 replace 成
   // 3 章（orphans≈273）后点「追加章节」→ 单请求发 276 个 delete → 撞穿 50 硬顶 → 500，
@@ -284,6 +322,9 @@ async function apiUpdateChapters(req, env, store, id) {
     id,
     (mm) => {
       const cur = Array.isArray(mm.chapters) ? mm.chapters : [];
+      // 记录本次 CAS 尝试看到的旧章表；CAS 成功后这里就是迁移起点（见上方 casOldTitles）。
+      casOldTitles = cur.map((c) => c.title);
+      casOldCount = cur.length;
       if (op === 'append') {
         // 同令牌重放（#145 P2-9）：上一次尝试已把这批章追加进章表（pending 登记了当时的全量
         // keys），只是正文没传完 → 这次不再追加、不重复计字数，直接把当时那批 keys 回给客户端
@@ -294,6 +335,12 @@ async function apiUpdateChapters(req, env, store, id) {
           // 整本替换（replace 全量重写章表，不依赖令牌，覆盖这种重试）。
           if (mm.pending.sig !== sig) {
             return { abort: json({ error: '章节划分与上次上传不一致，请改用「整本替换」重试' }, 409) };
+          }
+          // 章表必须仍是登记 pending 时的那一版。并发 append/delete/replace 之后，
+          // pending.keys 的位置已不能对应当前章表；再回放会让客户端把正文写到错章的 key 上。
+          const curKeys = cur.map((c) => c.key);
+          if (curKeys.length !== mm.pending.keys.length || curKeys.some((k, i) => k !== mm.pending.keys[i])) {
+            return { abort: json({ error: '章表已被其他操作修改，请改用「整本替换」重试' }, 409) };
           }
           return { out: mm.pending.keys.slice() };
         }
@@ -322,13 +369,29 @@ async function apiUpdateChapters(req, env, store, id) {
         if (batch) mm.pending = { batch, keys: mm.chapters.map((c) => c.key), sig };
       } else {
         delete mm.pending; // replace 全量重写章表：旧批次的半成品登记一并作废
-        const newCh = chapters.map((t, i) => ({ key: String(i + 1), title: safeStr(t, 120) || '第' + (i + 1) + '章' }));
+        // 上一轮已发布成功后留下的 prev 不再是「待回滚的原书」，它只是延迟清理的快照：
+        // 丢掉它，但把 key 转入 orphans，交给 publish 后的惰性清扫。若当前仍是 creating，
+        // 则保留最早的快照 —— 连续 replace/重试不能把「原书」覆盖成半成品。
+        const stalePrevKeys = mm.status === 'ready' && Array.isArray(mm.prev?.chapters)
+          ? mm.prev.chapters.map((c) => c.key)
+          : [];
+        if (mm.status === 'ready') delete mm.prev;
+        if (!mm.prev || !Array.isArray(mm.prev.chapters)) mm.prev = replaceSnapshot(mm);
+        // replace 使用 newId()，绝不复用旧章表的 1..N key：旧正文在 publish 成功前保持原样，
+        // 任何一批正文失败都不会污染旧书；rollback 直接恢复 prev，正文与章表一起回来。
+        const newCh = chapters.map((t, i) => ({ key: newId(), title: safeStr(t, 120) || '第' + (i + 1) + '章' }));
         mm.chapters = newCh;
-        // 孤儿登记：并上「并发 writer 已登记的」+「本次没清掉的」+「被新表挤掉的旧章」，
-        // 再剔除**章表仍引用**的 key（历史脏数据可能让孤儿表与章表重叠 → sweep 会删掉在用的正文）
-        // 以及本次已确实删掉的 key（免得反复发无效删除）。
+        // 孤儿登记：并上「并发 writer 已登记的」+「本次没清掉的」+「当前表」+「原书快照」。
+        // 原书快照的 key 在 rollback 时还要复活，必须保守保留；publish 成功后才允许清扫。
         const live = new Set(newCh.map((c) => c.key));
-        const cand = new Set([...(Array.isArray(mm.orphans) ? mm.orphans : []), ...sweptA.left, ...cur.map((c) => c.key)]);
+        const prevKeys = Array.isArray(mm.prev?.chapters) ? mm.prev.chapters.map((c) => c.key) : [];
+        const cand = new Set([
+          ...(Array.isArray(mm.orphans) ? mm.orphans : []),
+          ...sweptA.left,
+          ...cur.map((c) => c.key),
+          ...prevKeys,
+          ...stalePrevKeys,
+        ]);
         for (const k of live) cand.delete(k);
         for (const k of sweptA.swept) cand.delete(k);
         if (cand.size) mm.orphans = Array.from(cand);
@@ -338,7 +401,9 @@ async function apiUpdateChapters(req, env, store, id) {
       if (body.author !== undefined) mm.author = safeStr(body.author, 60);
       if (body.note !== undefined && body.note !== null) mm.note = safeStr(body.note, 500);
       if (body.tags !== undefined) {
-        mm.tags = Array.isArray(body.tags) ? body.tags.map((t) => safeStr(t, 30)).filter(Boolean).slice(0, TAG_MAX) : [];
+        mm.tags = Array.isArray(body.tags)
+          ? Array.from(new Set(body.tags.map((t) => safeStr(t, 30)).filter(Boolean))).slice(0, TAG_MAX)
+          : [];
       }
       if (body.wordCount !== undefined) {
         // append 只传新增部分的字数 → 在旧字数上累加；replace 传的是整本字数 → 直接采用。
@@ -357,7 +422,7 @@ async function apiUpdateChapters(req, env, store, id) {
       mm.chapterCount = mm.chapters.length;
       const cv = Number(mm.cleanVer);
       mm.cleanVer = (Number.isInteger(cv) && cv > 0 ? cv : 0) + 1;
-      mm.updatedAt = now;
+      mm.updatedAt = Date.now(); // CAS 重试时重新取，避免 updatedAt 时间轴倒退
       mm.status = 'creating'; // publish 前不可读
       return { out: mm.chapters.map((c) => c.key) };
     },
@@ -371,9 +436,9 @@ async function apiUpdateChapters(req, env, store, id) {
       ? migrateProgress(store, id, (p) => {
           // 进度尽力保留（ch 为 1-based 章节号）：旧进度所在章的标题在新表里若同名则迁移，
           // 找不到同名章 → 回到第 1 章；旧进度越界（脏数据）则原样保留不动。
-          if (!(p.ch >= 1) || p.ch > oldCh.length) return null;
+          if (!(p.ch >= 1) || p.ch > casOldCount) return null;
           const newTitles = chapters.map((t, i) => safeStr(t, 120) || '第' + (i + 1) + '章');
-          const ni = newTitles.findIndex((t) => t === oldTitles[Math.floor(p.ch) - 1]);
+          const ni = newTitles.findIndex((t) => t === casOldTitles[Math.floor(p.ch) - 1]);
           return ni >= 0
             ? { ch: ni + 1, ratio: Math.min(1, Math.max(0, Number(p.ratio) || 0)), updatedAt: Date.now() }
             : { ch: 1, ratio: 0, updatedAt: Date.now() };
@@ -423,7 +488,7 @@ async function apiPublish(req, env, store, id) {
     id,
     meta0.orphans,
     ORPHAN_BATCH,
-    (meta0.chapters || []).map((c) => c.key)
+    [...(meta0.chapters || []).map((c) => c.key), ...(Array.isArray(meta0.prev?.chapters) ? meta0.prev.chapters.map((c) => c.key) : [])]
   );
   const T2 = Date.now();
   // 容量前置：40 片 × 250 本已是上限。若末片已满，下面 idx.upsert 会拆出第 41 片；
@@ -445,7 +510,11 @@ async function apiPublish(req, env, store, id) {
       const rawCv = Number(meta.cleanVer);
       meta.cleanVer = Number.isInteger(rawCv) && rawCv > 0 ? rawCv : 1;
       meta.status = 'ready';
-      delete meta.pending; // #145 P2-9：publish 是一次完整入库的终点，清掉 append 批次登记
+      // append 的 pending 登记**不在这里删**：下面还有回收站/同名终判，任一 409 时保留批次
+      // 才能让客户端/回滚按令牌截断半批；发布完全成功后再在末尾统一清理（见下方尾段）。
+      // ⚠️ 不在这里删除 meta.prev：下面还有回收站/同名终判，任一 409 都需要 prev 才能回滚原书。
+      // 保留到下一次 replace 时再清理（见 apiUpdateChapters 的 staleRev 分支），期间
+      // apiBookMeta 会剥离它、sweepOrphans 也会把它的 key 当活键保护。
       meta.updatedAt = Date.now();
       // 清不掉的 + 并发 writer 新登记的 → 继续登记（下次惰性清）；章表仍引用的、本次已删的一律剔除
       const live = new Set(meta.chapters.map((c) => c.key));
@@ -540,6 +609,34 @@ async function apiPublish(req, env, store, id) {
     await putStatus(store, id, 'ready').catch(() => {});
     return json({ error: '该书在回收站中，请先恢复再发布' }, 409);
   }
+  // 发布已完整成功（终判通过、副档与索引都落盘）→ 这时才允许丢弃 replace 的原书快照，
+  // 并清掉 append 批次登记。二者都保留到所有 409 出口之后：否则「CAS 已 ready、终判却 409」
+  // 时 pending 已丢，客户端/回滚无法再按令牌截断半批。
+  if (Array.isArray(meta.prev?.chapters) || meta.pending) {
+    try {
+      await mutateMeta(store, id, (mm) => {
+        if (mm.status !== 'ready') return { dirty: false };
+        let dirty = false;
+        if (Array.isArray(mm.prev?.chapters)) {
+          const prevKeys = mm.prev.chapters.map((c) => c.key);
+          const live = new Set(mm.chapters.map((c) => c.key));
+          const cand = Array.from(new Set([...(Array.isArray(mm.orphans) ? mm.orphans : []), ...prevKeys]))
+            .filter((k) => !live.has(k));
+          delete mm.prev;
+          if (cand.length) mm.orphans = cand;
+          else delete mm.orphans;
+          dirty = true;
+        }
+        if (mm.pending) {
+          delete mm.pending;
+          dirty = true;
+        }
+        return dirty ? {} : { dirty: false };
+      });
+    } catch {
+      /* 清理快照是尽力而为；保留 prev/pending 不会影响可读性 */
+    }
+  }
   const tWrite = Date.now() - T2;
   // 不再回传 books 快照（见上：为它做全量读会在 1 万本量级撞 50 子请求硬顶）。前端 upload.js /
   // upload/files.js 两处都有 `if (pub.books) … else loadShelf()` 兜底，新旧前后端任意组合都安全。
@@ -561,9 +658,9 @@ async function apiPublish(req, env, store, id) {
  * 书就永久停在 creating：读章 409「书正在更新中」、章节编辑器 409、回收站恢复 409 ——
  * 用户看到的是「书还在、点开提示更新中」，除了整本重传没有任何自救路径。
  *
- * 这里只恢复**可读性**，不假装回滚了正文：replace 阶段同名 key 的正文可能已被新内容覆盖，
- * 那部分不可逆（客户端会提示「缺失的章节请重新上传或重新清洗」）。append 是真正可回的：
- * 追加的章是队尾新增 key、旧章一字未动 → 按客户端给的本批次章数截断回去。
+ * replace 会优先恢复 meta.prev 的原书章表与正文（2026-12-04 P1-1）：新章使用独立 key，
+ * 原书正文根本没被覆盖，所以能真回滚；只有旧版本留下的「无 prev」半成品才退化为仅恢复可读性。
+ * append 是真正可回的：追加的章是队尾新增 key、旧章一字未动 → 按客户端给的本批次章数截断回去。
  *
  * 幂等：不是 creating 一律 noop（发布已成功 / 已被上一次回滚修好 / 并发回滚）。
  * 只服务「更新中断」路径 → 书必须在架（apiUpdateChapters 同款 indexHas 守卫）：
@@ -596,6 +693,43 @@ async function apiRollback(req, env, store, id) {
     (meta) => {
       if (meta.status !== 'creating') return { abort: json({ ok: true, noop: true, status: meta.status }) };
       const cur = Array.isArray(meta.chapters) ? meta.chapters : [];
+      // replace 有原书快照 → 真正回滚章表 + 标题/作者/标签/字数/cleanVer；旧正文因使用 newId()
+      // 从未被覆盖，恢复后即可读。没有快照是旧版本遗留的半成品：只能恢复可读性，明确标记 degraded。
+      if (op === 'replace') {
+        const prev = meta.prev && Array.isArray(meta.prev.chapters) && meta.prev.chapters.length ? meta.prev : null;
+        if (prev) {
+          const live = new Set(prev.chapters.map((c) => c.key));
+          const cand = new Set([...(Array.isArray(meta.orphans) ? meta.orphans : []), ...cur.map((c) => c.key)]);
+          for (const k of live) cand.delete(k);
+          if (cand.size) meta.orphans = Array.from(cand);
+          else delete meta.orphans;
+          meta.title = prev.title;
+          meta.author = prev.author;
+          meta.note = prev.note;
+          meta.tags = Array.isArray(prev.tags) ? prev.tags.slice() : [];
+          meta.chapters = prev.chapters.map((c) => ({
+            key: c.key,
+            title: c.title,
+            ...(Number.isFinite(Number(c.words)) ? { words: Math.max(0, Math.floor(Number(c.words))) } : {}),
+          }));
+          meta.chapterCount = meta.chapters.length;
+          meta.wordCount = Math.max(0, Math.floor(Number(prev.wordCount) || 0));
+          meta.cleanVer = Number.isInteger(Number(prev.cleanVer)) && Number(prev.cleanVer) > 0 ? Number(prev.cleanVer) : 1;
+          meta.pinned = !!prev.pinned;
+          meta.finished = !!prev.finished;
+          delete meta.prev;
+          delete meta.pending;
+          meta.status = 'ready';
+          meta.updatedAt = Date.now();
+          return { out: { restored: true } };
+        }
+        // 兼容旧版本升级期间已经在 creating 的半成品：没有原书快照，只能让它重新可读。
+        delete meta.prev;
+        delete meta.pending;
+        meta.status = 'ready';
+        meta.updatedAt = Date.now();
+        return { out: { restored: false, degraded: true } };
+      }
       // append 且没有任何 pending 登记 ⇒ 客户端从未把批次令牌写进来（旧客户端 / crypto 失败）。
       // 此时若直接标 ready，章表里可能已经追加过但正文没传（第二轮审计复现：4 章里第 3/4 章
       // 404）。必须拒绝，让用户改用「整本替换」；有 pending 但令牌不匹配时保留既有语义：
@@ -604,12 +738,27 @@ async function apiRollback(req, env, store, id) {
         return { abort: json({ error: '没有可核对的追加批次记录，无法安全回滚；请改用「整本替换」重试' }, 409) };
       }
       // 令牌对得上才敢截断：pending 是**本批次**登记（同令牌重试会回放同一批 keys），
-      // 跨批次误删会把别人刚追加的章删掉。
-      if (op === 'append' && count > 0 && count <= cur.length && meta.pending && (!batch || meta.pending.batch === batch)) {
+      // 跨批次误删会把别人刚追加的章删掉。还要核对**整张章表**仍与登记时一致：
+      // 并发 append/delete 之后只按「最后 count 章」截断会误删别人的章。
+      let truncated = false;
+      const pendingKeys = meta.pending && Array.isArray(meta.pending.keys) ? meta.pending.keys : null;
+      const curKeys = cur.map((c) => c.key);
+      const pendingMatches =
+        !!pendingKeys &&
+        pendingKeys.length === curKeys.length &&
+        pendingKeys.every((k, i) => k === curKeys[i]);
+      if (op === 'append' && count > 0 && count <= cur.length && pendingMatches && (!batch || meta.pending.batch === batch)) {
+        const removed = cur.slice(cur.length - count).map((c) => c.key);
         meta.chapters = cur.slice(0, cur.length - count);
         const baseWc = Number(meta.wordCount);
         const base = Number.isFinite(baseWc) ? Math.max(0, Math.floor(baseWc)) : 0;
         meta.wordCount = Math.max(0, base - words);
+        const live = new Set(meta.chapters.map((c) => c.key));
+        const cand = new Set([...(Array.isArray(meta.orphans) ? meta.orphans : []), ...removed]);
+        for (const k of live) cand.delete(k);
+        if (cand.size) meta.orphans = Array.from(cand);
+        else delete meta.orphans;
+        truncated = true;
       }
       meta.chapterCount = (Array.isArray(meta.chapters) ? meta.chapters : []).length;
       const rawWc = Number(meta.wordCount);
@@ -617,11 +766,16 @@ async function apiRollback(req, env, store, id) {
       meta.status = 'ready';
       delete meta.pending;
       meta.updatedAt = Date.now();
+      // append 只有在「令牌匹配且确实截断」时才算完整恢复；否则章表可能仍带着半批空壳，
+      // 不能向客户端谎报 rolledBack=true。状态仍恢复成 ready，至少书能打开并人工处理。
+      if (op === 'append') return { out: truncated ? { restored: true } : { restored: false, degraded: true } };
+      return { out: { restored: true } };
     },
     null
   );
   if (!m.ok) return metaFail(m);
   const meta = m.meta;
+  const restored = !!(m.out && m.out.restored);
   // TOCTOU 复检（apiPublish #145 P1-2 同款）：mutateMeta 的 RTT 窗口里书可能被并发软删
   // （软删只写 trash + 摘索引、不碰 meta，这边 CAS 照常成功）→ 此时若直接 upsert，书被
   // 「复活」成在架+回收站双态，随后回收站过期清理会删掉一本在架书的正文与 meta。
@@ -649,7 +803,13 @@ async function apiRollback(req, env, store, id) {
     await putStatus(store, id, 'ready').catch(() => {});
     return json({ error: '该书已在回收站中，如需找回请先恢复' }, 409);
   }
-  return json({ ok: true, rolledBack: true, chapterCount: meta.chapterCount, wordCount: meta.wordCount });
+  return json({
+    ok: true,
+    rolledBack: restored,
+    ...(restored ? {} : { degraded: true }),
+    chapterCount: meta.chapterCount,
+    wordCount: meta.wordCount,
+  });
 }
 
 /** 单书目录（章节表）——只读已发布书；顺带惰性清理 replace 遗留的孤儿章节 */
@@ -659,8 +819,24 @@ async function apiBookMeta(store, id, req) {
   const [got, onShelf] = await Promise.all([getWithEtag(store, KEY.book(id)), indexHasRoot(store, id)]);
   let meta = got ? tryParseJson(got.text) : null;
   if (!meta) return json({ error: '书不存在' }, 404);
-  if (!onShelf) return json({ error: '书不存在或已删除' }, 404);
+  // 先判状态再判在架：creating 草稿本来就不在索引里，上传探针/客户端依赖 409 这个错误码
+  // （apiChapter 同一顺序）。旧实现先判 onShelf 会把 creating 误报成 404「missing」。
   if (meta.status !== 'ready') return json({ error: '书正在更新中，请稍后重试' }, 409);
+  if (!onShelf) {
+    // root.map 可能滞后/损坏，不能仅凭它把一本 ready 书判死（会让阅读器/上传探针误以为已删除）。
+    // 回收站条目是强证据；没有回收站条目时再用全量索引确认一次。只有确认不在架才 404。
+    if (await inTrash(store, id)) return json({ error: '书不存在或已删除' }, 404);
+    // 注意：indexHas 仍只读 root.map，root 滞后时同样返回 false，不能拿它当兜底。
+    // 这里必须真正聚合分片（1+K 读），只发生在 root 与 meta 矛盾的异常路径。
+    const full = await readIndex(store).catch(() => null);
+    if (!full || (Array.isArray(full.incomplete) && full.incomplete.length)) {
+      // 分片缺失时不能把 ready 书判成「已删除」：上传探针会把 404 当 missing 并删草稿，
+      // 一本已发布的正文就没了。索引暂不可用应回 503（客户端当 unknown，不盲删）。
+      return json({ error: '索引暂不可用，请稍后重试' }, 503);
+    }
+    const exists = (full.books || []).some((b) => b.id === id);
+    if (!exists) return json({ error: '书不存在或已删除' }, 404);
+  }
   // #145 P3-11：同 apiTrashList —— 目录 GET 顺带的孤儿清扫同样只在同源请求里做。
   // 语义与 apiTrashList 逐字一致：**要求 positive 同源证据**（老客户端无该头 → 保守跳过）。
   const maySweep = req && req.headers.get('sec-fetch-site') === 'same-origin';
@@ -702,7 +878,7 @@ async function apiBookMeta(store, id, req) {
       if (!Array.isArray(meta.orphans) || !meta.orphans.length) break; // 新盘面已无孤儿
     }
   }
-  const { orphans, ...view } = meta;
+  const { orphans, prev, pending, ...view } = meta;
   return json(view);
 }
 
@@ -734,7 +910,9 @@ async function apiPatchBook(req, store, id) {
       patch.note = meta.note;
     }
     if (body.tags !== undefined) {
-      meta.tags = Array.isArray(body.tags) ? body.tags.map((t) => safeStr(t, 30)).filter(Boolean).slice(0, TAG_MAX) : [];
+      meta.tags = Array.isArray(body.tags)
+        ? Array.from(new Set(body.tags.map((t) => safeStr(t, 30)).filter(Boolean))).slice(0, TAG_MAX)
+        : [];
       patch.tags = meta.tags;
     }
     if (body.pinned !== undefined) {
@@ -784,7 +962,19 @@ async function apiPatchBook(req, store, id) {
     star: patch.star !== undefined ? patch.star : !!b.star,
     updatedAt: patch.updatedAt,
   }));
-  await idx.save({ bak: true });
+  let saved;
+  try {
+    saved = await idx.save({ bak: true });
+  } catch {
+    // meta 已经 CAS 落盘，但索引只是派生摘要；不能谎报完整成功（否则书架会一直停在旧书名）。
+    // 返回可重试的 503：客户端回滚本地乐观值，用户重试或刷新后由下一次 PATCH 补写索引。
+    return json({ error: '元信息已保存，但书架索引同步失败，请重试', indexPending: true }, 503);
+  }
+  if (saved && Array.isArray(saved.skipped) && saved.skipped.includes(id)) {
+    // 索引重放期间书被并发软删：meta 已改，但书架不应该再收到这条摘要。
+    // 与 apiPublish / apiRollback 同样的 409 语义，让客户端回滚并刷新书架。
+    return json({ error: '该书已在回收站中，编辑未同步到书架' }, 409);
+  }
   // 回吐**改完之后的索引摘要**（2026-12-03）：客户端原先只拿到 {ok:true}，于是每次改标签/书名
   // 都得再发一次 GET /api/books 把整份书架重拉一遍（千本时 321KB / 20.8ms）——而这条响应里
   // 已经有服务端算好的结果，直接给出去就能就地更新。readDone 的「清除」在 JSON 里会整个消失，
@@ -796,35 +986,41 @@ async function apiPatchBook(req, store, id) {
  * 只放行已发布书：replace/append 期间书处于 creating，旧正文不应被读到（与 bookMeta/export 一致）；
  * 也避免「replace 后旧 key 正文残留、发布抽样未命中」时旧正文顶着新章表长期被读。 */
 async function apiChapter(store, id, key, req) {
-  // 状态副档（~20B）只决定**错误码**（404 / 409），不决定正文要不要读 —— 所以两者并发，
-  // 省一整轮 R2 往返（翻页链路上最贵的一项：串行时每章付两次往返）。
-  // 代价：书处于 creating（409）或已删（404）时，会白读一次正文对象。正常 ready 路径
-  // 的读次数＝副档 1 + 正文 1 + 在架守卫 1（只读 root.map，不在 GET 里触发自愈/迁移），
-  // 比加守卫前多 1 次 Class B —— 用来换「软删后直链仍可读」这个洞。
-  // 注意 readStatus 自身在副档缺失时会回落读 meta（GET 传 writeBack:false，不再补档——读接口
-  // 不产生写副作用）；并发后这段回退也被正文读掩盖，用户感知延迟只取决于较慢的一侧。
-  // 2026-12-03 复查 P2：软删后 meta/副档仍可能是 ready，必须再确认「书在架」——
-  // 否则删除只影响书架列表，知道 id 的人仍可从直链读正文。root.map 判定与正文读并发。
-  const [st, t, onShelf] = await Promise.all([readStatus(store, id, { writeBack: false }), store.getText(KEY.text(id, key)), indexHasRoot(store, id)]);
-  if (st == null) return json({ error: '章节不存在' }, 404);
+  // 读 meta 同时拿「状态 + 当前章表」：以前只读 20B 状态副档，无法判断 key 是否还在章表里；
+  // 现在三读并发（meta / 正文 / 在架 root.map），正常 ready 路径仍是 3 次 getText，
+  // 不因翻页热路径多付一次往返。creating/已删时可能白读一次正文，换错误码正确。
+  // 2026-12-04 审计 P2：还必须在当前章表里核对 key。replace 的旧 key、删章失败留下的 orphan
+  // 都可能仍存在正文对象；只凭 status ready + 在架会把它们继续当合法章节返回。
+  const [meta, t, onShelf] = await Promise.all([
+    readBook(store, id),
+    store.getText(KEY.text(id, key)),
+    indexHasRoot(store, id),
+  ]);
+  if (!meta) return json({ error: '章节不存在' }, 404);
   // 先判状态再判在架（2026-12-03 复查）：creating 的草稿本来就不在索引里，
   // 必须先给 409（客户端上传流程依赖这个错误码），不能误报成已删除 404。
-  if (st !== 'ready') return json({ error: '书正在更新中，请稍后重试' }, 409);
-  if (!onShelf) return json({ error: '章节不存在' }, 404);
-  if (t == null) return json({ error: '章节不存在' }, 404);
-  // 章节正文可长缓存，但**只有 URL 真的带 ?v=cleanVer 时**才能声明 immutable：
-  // 没带 v 的直链在 cleanVer 变更后 URL 不变，旧实现仍发一年 immutable → 浏览器直接回旧正文。
-  let hasV = false;
-  try {
-    hasV = !!(req && new URL(req.url, 'http://local').searchParams.get('v'));
-  } catch {
-    hasV = false;
+  if (meta.status !== 'ready') return json({ error: '书正在更新中，请稍后重试' }, 409);
+  if (!Array.isArray(meta.chapters) || !meta.chapters.some((c) => c.key === key)) {
+    return json({ error: '章节不存在' }, 404);
   }
+  if (t == null) return json({ error: '章节不存在' }, 404);
+  if (!onShelf) {
+    // 与 apiBookMeta 同一防误杀：root.map 滞后/损坏时，ready + 不在回收站的书不直接判 404。
+    if (await inTrash(store, id)) return json({ error: '章节不存在' }, 404);
+    const full = await readIndex(store).catch(() => null);
+    if (!full || (Array.isArray(full.incomplete) && full.incomplete.length)) {
+      return json({ error: '索引暂不可用，请稍后重试' }, 503);
+    }
+    const exists = (full.books || []).some((b) => b.id === id);
+    if (!exists) return json({ error: '章节不存在' }, 404);
+  }
+  // 章节正文不再声明长期 immutable：响应受登录态保护，而浏览器 HTTP 缓存不会随登出清除。
+  // 共用设备上退出后，旧 URL 仍可能命中缓存正文。离线阅读交给 IndexedDB；在线单章有内存缓存。
   return new Response(t, {
     status: 200,
     headers: {
       'content-type': 'text/plain; charset=utf-8',
-      'cache-control': hasV ? 'private, max-age=31536000, immutable' : 'private, no-cache',
+      'cache-control': 'private, no-store',
     },
   });
 }
@@ -846,15 +1042,39 @@ function chIndex(meta, key) {
 
 /** 就地编辑前提：书在架 + 存在 + 已发布；返回 { meta, cur } 或 { resp }（直接作为响应）。
  *  一并把原始 { text, etag } 交给调用方复用为 mutateMeta 的 pre：既省一次子请求，也让 CAS 覆盖
- *  「从这次守卫读开始」的整个窗口（这中间会 await 写正文 / 迁移进度 —— 那正是并发窗口所在）。 */
+ *  「从这次守卫读开始」的整个窗口（这中间会 await 写正文 / 迁移进度 —— 那正是并发窗口所在）。
+ *
+ *  在架判定与 apiBookMeta 保持同一套：root.map 正常时只读 root（1 次）；root.map 漏了这本书时，
+ *  不能直接判 404，必须再用全量分片确认。root 与 meta 并发读，正常路径仍是 2 读。 */
 async function editableMeta(store, id) {
-  if (!(await indexHas(store, id))) {
-    return { resp: json({ error: '书不在书架（可能已删除或未发布）' }, 404) };
-  }
-  const cur = await getWithEtag(store, KEY.book(id));
+  const [cur, onShelf] = await Promise.all([
+    getWithEtag(store, KEY.book(id)),
+    indexHasRoot(store, id),
+  ]);
   const meta = cur ? tryParseJson(cur.text) : null;
   if (!meta) return { resp: json({ error: '书不存在' }, 404) };
-  if (meta.status !== 'ready') return { resp: json({ error: '书正在更新中，请稍后重试' }, 409) };
+  if (!onShelf) {
+    // 未发布草稿本来就不在索引里：沿用旧语义直接 404，别为一次误编辑去全量翻分片。
+    // replace 中的 creating 书如果 root.map 正常，会走下面的 409；只有 root 也漏了才落到这里。
+    if (meta.status !== 'ready') {
+      return { resp: json({ error: '书不在书架（可能已删除或未发布）' }, 404) };
+    }
+    // 回收站是强证据；不在回收站时再聚合分片确认。分片不完整必须 503，不能把索引读不出来
+    // 误判成「书已删除」——那会让编辑接口把一本在架书挡在门外。
+    if (await inTrash(store, id)) {
+      return { resp: json({ error: '书不在书架（可能已删除或未发布）' }, 404) };
+    }
+    const full = await readIndex(store).catch(() => null);
+    if (!full || (Array.isArray(full.incomplete) && full.incomplete.length)) {
+      return { resp: json({ error: '索引暂不可用，请稍后重试' }, 503) };
+    }
+    if (!(full.books || []).some((b) => b.id === id)) {
+      return { resp: json({ error: '书不在书架（可能已删除或未发布）' }, 404) };
+    }
+  }
+  if (meta.status !== 'ready') {
+    return { resp: json({ error: '书正在更新中，请稍后重试' }, 409) };
+  }
   return { meta, cur };
 }
 
@@ -1026,7 +1246,66 @@ async function apiInsertChapter(req, env, store, id) {
   const gAt = afterKey ? gArr.findIndex((c) => c.key === afterKey) + 1 : gArr.length;
   if (afterKey && gAt === 0) return json({ error: '参照章节不存在' }, 404);
 
-  const key = newId(); // 只生成一次：重放时若换 key，盘上会留下孤儿正文
+  // 插章幂等（P3）：客户端按「书 + 当前章表 + 插入位」派生 16 位 hex 令牌，重试同一意图
+  // 会得到同一个 key。旧实现每请求 newId()，publish/响应丢失后用户重试就会插两章。
+  // 令牌只由客户端控制格式（16 hex），服务端不与正文内容绑定；极端碰撞最多退化为「复用
+  // 一章」而不是多出孤儿。无令牌的旧客户端仍走随机 key，行为不变。
+  const opId = typeof body.opId === 'string' && /^[0-9a-f]{16}$/.test(body.opId) ? body.opId : '';
+  const key = opId ? 'i' + opId : newId(); // 只生成一次：重放时若换 key，盘上会留下孤儿正文
+  if (opId) {
+    const existsAt = gArr.findIndex((c) => c.key === key);
+    if (existsAt >= 0) {
+      // 上次 CAS 已落表，但响应/正文写失败后用户重试：把正文补写一次（空正文也落盘），
+      // 不再插第二遍、不再迁移进度/重复加字数。
+      // 回放前必须重读当前 meta：gArr 只是请求入口的快照，这期间章节可能已被并发删除，
+      // 直接 putText 会把正文重新写到已不在章表里的 key 上（无人引用的孤儿对象）。
+      let fresh;
+      try {
+        fresh = await readBook(store, id);
+      } catch {
+        return json({ error: '书状态暂不可用，请重试' }, 503);
+      }
+      const freshAt = fresh && Array.isArray(fresh.chapters)
+        ? fresh.chapters.findIndex((c) => c.key === key)
+        : -1;
+      if (!fresh || fresh.status !== 'ready' || freshAt < 0) {
+        return json({ error: '章节已被删除或书状态已变化，请刷新后重试' }, 409);
+      }
+      try {
+        if (await inTrash(store, id)) return json({ error: '书已在回收站中' }, 409);
+      } catch {
+        return json({ error: '书状态暂不可用，请重试' }, 503);
+      }
+      try {
+        await store.putText(KEY.text(id, key), content);
+      } catch {
+        return json({ error: '正文写入失败，请重试' }, 409);
+      }
+      // 写后复核：如果删除恰好发生在「重读 meta」与「putText」之间，立刻回收这次写出的正文。
+      // 删除路径自己也会删正文；这里兜的是「删除先删正文、回放后写回」的错序。
+      let after;
+      try {
+        after = await readBook(store, id);
+      } catch {
+        return json({ error: '书状态暂不可用，请重试' }, 503);
+      }
+      const afterAt = after && Array.isArray(after.chapters)
+        ? after.chapters.findIndex((c) => c.key === key)
+        : -1;
+      if (!after || after.status !== 'ready' || afterAt < 0) {
+        await store.delete(KEY.text(id, key)).catch(() => {});
+        return json({ error: '章节已被删除，回放已取消' }, 409);
+      }
+      return json({
+        ok: true,
+        key,
+        title: after.chapters[afterAt].title,
+        chapterCount: after.chapters.length,
+        cleanVer: after.cleanVer,
+        replayed: true,
+      });
+    }
+  }
   // #145 P3-5：正文落盘挪到 CAS 成功之后。旧写序先落盘再 CAS —— 若 mutateMeta 冲突耗尽
   // 返回 409，这个没人引用的正文对象已写在盘上，而 meta.orphans 只由 replace/sweep 登记，
   // 孤儿清扫（sweepOrphans 只扫 meta.orphans）永远扫不到它 → 只能靠 diag 全量列找。
@@ -1037,6 +1316,12 @@ async function apiInsertChapter(req, env, store, id) {
     (meta) => {
       if (!Array.isArray(meta.chapters)) meta.chapters = [];
       const arr = meta.chapters;
+      // 同一 opId 的两个请求都通过了外层「盘面尚无此 key」检查 → 谁先 CAS 谁插入；
+      // 后者在重放时必须短路（否则同一 key 会被 splice 两次，章表出现重复条目）。
+      if (opId) {
+        const existing = arr.findIndex((c) => c.key === key);
+        if (existing >= 0) return { dirty: false, out: { at: existing, count: arr.length, replayed: true } };
+      }
       // 插入位按**当前盘面**重算：并发插入/删除之后，照旧下标插会插错位置
       let at = arr.length;
       if (afterKey) {
@@ -1064,8 +1349,9 @@ async function apiInsertChapter(req, env, store, id) {
     g.cur
   );
   if (!m.ok) return metaFail(m);
-  // 正文落盘（见上：CAS 成功之后）。失败要单独报：章已入表而正文缺失 → 阅读 404，
-  // 客户端可重试插入（幂等由同键 key 生成一次保证不了重试语义，但失败面已最小化）。
+  // 正文落盘（见上：CAS 成功之后）。失败要单独报：章已入表而正文缺失 → 阅读 404。
+  // 带 opId 的客户端重试会复用同一 key 并走上面的回放分支；旧客户端无令牌时仍可能换 key，
+  // 但失败路径已尽量收敛（下面尽力摘除条目）。
   try {
     await store.putText(KEY.text(id, key), content); // 空正文也落盘（阅读时提示无内容，不 404）
   } catch {
@@ -1105,18 +1391,23 @@ async function apiInsertChapter(req, env, store, id) {
   // 进度迁移/索引同步是编辑的**后续副作用**：章表与正文已经落盘，若在这里抛 500，
   // 客户端重试插入会生成新 key → 同一章重复。失败只降级为「书架摘要稍旧」，由下一次
   // 书架全量对账修复；响应仍如实告诉用户编辑已生效。
-  try {
-    await shiftProgressOnInsert(store, id, m.out.at);
-  } catch {
-    /* 进度迁移失败：阅读位置可能差一章，下一次翻章写进度即收敛 */
+  // 同一 opId 的并发重放（m.skipped）没有新增章节，不能再迁移进度，也不重复刷索引。
+  if (!m.skipped) {
+    try {
+      await shiftProgressOnInsert(store, id, m.out.at);
+    } catch {
+      /* 进度迁移失败：阅读位置可能差一章，下一次翻章写进度即收敛 */
+    }
   }
   let indexSynced = true;
-  try {
-    await syncIndexAfterEdit(store, m.meta);
-  } catch {
-    indexSynced = false;
+  if (!m.skipped) {
+    try {
+      await syncIndexAfterEdit(store, m.meta);
+    } catch {
+      indexSynced = false;
+    }
   }
-  return json({ ok: true, key, title: m.meta.chapters[m.out.at].title, chapterCount: m.out.count, cleanVer: m.meta.cleanVer, ...(indexSynced ? {} : { indexSynced: false }) });
+  return json({ ok: true, key, title: m.meta.chapters[m.out.at].title, chapterCount: m.out.count, cleanVer: m.meta.cleanVer, ...(m.out.replayed ? { replayed: true } : {}), ...(indexSynced ? {} : { indexSynced: false }) });
 }
 
 /** DELETE /api/books/:id/chapters/:key — 删除一章（正文一并清除） */

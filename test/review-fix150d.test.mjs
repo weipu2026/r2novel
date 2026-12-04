@@ -123,7 +123,7 @@ test('P1-3 append 中断：回滚后可读，章表与字数退回原样（真�
   assert.equal(readAfter.status, 200, '用户必须能把书读回来');
 });
 
-test('P1-3 replace 中断：恢复可读并保持新章表（同名 key 的正文覆盖不可逆）', async () => {
+test('P1-3 replace 中断：rollback 恢复原书章表与正文（不再假装保持新表）', async () => {
   const store = memStore();
   const cookie = await login(store);
   const { id } = await makeReadyBook(store, cookie, '替换中断书', 3);
@@ -136,11 +136,12 @@ test('P1-3 replace 中断：恢复可读并保持新章表（同名 key 的正�
 
   const rb = await call(store, req(`/api/books/${id}/rollback`, { method: 'POST', cookie, body: { op: 'replace' } }));
   assert.equal(rb.status, 200, JSON.stringify(rb.data));
+  assert.equal(rb.data.rolledBack, true, '有 meta.prev 时必须真回滚');
   const after = await mj(store, id);
   assert.equal(after.status, 'ready');
-  assert.equal(after.chapters.length, 2, '不装作回滚了正文：章表保持新表，正文由用户重传/重洗');
+  assert.equal(after.chapters.length, 3, '章表恢复原书');
   const readAfter = await call(store, req(`/api/books/${id}/chapters/1`, { cookie }));
-  assert.equal(readAfter.status, 200);
+  assert.equal(readAfter.status, 200, '原书正文未被覆盖，恢复后仍可读');
 });
 
 test('P1-3 回滚幂等：本来就不是 creating 的书一律 noop，不改任何字段', async () => {
@@ -170,6 +171,8 @@ test('P1-3 令牌对不上时只恢复状态，绝不截断章表（防跨批次
     body: { op: 'append', count: 2, wordCount: 100, batch: 'bbbbbbbbbbbbbbbb' },
   }));
   assert.equal(rb.status, 200, JSON.stringify(rb.data));
+  assert.equal(rb.data.rolledBack, false, '令牌对不上不能谎报完整回滚');
+  assert.equal(rb.data.degraded, true, '必须明确降级：章表可能仍带半批空壳');
   const after = await mj(store, id);
   assert.equal(after.status, 'ready', '状态仍要恢复（书不能留在不可读态）');
   assert.equal(after.chapters.length, 5, '但不是我这批追加的章，一个都不许删');

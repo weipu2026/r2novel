@@ -55,6 +55,12 @@ async function migrateV1(store, { rootEtag = null } = {}) {
   let w = await putIf(store, KEY_IDX.root, JSON.stringify(root), rootEtag);
   if (!w.ok) {
     const again = await getWithEtag(store, KEY_IDX.root);
+    const againRoot = again ? tryParseJson(again.text) : null;
+    // 条件写失败说明另一个请求先提交了 root。必须采用**远程那份 root**（而不是本地 root +
+    // 远程 etag），否则返回的 handle 指向本地分片布局、CAS 目标却是远程版本，后续写会错位。
+    if (again && looksRoot(againRoot)) {
+      return openIndex(store, { rootRaw: again.text, rootEtag: again.etag });
+    }
     w = { ok: true, etag: again ? again.etag : undefined };
   }
   return makeHandle(

@@ -159,8 +159,9 @@ test('onNavBack：syncLocalProg 必须早于 loadShelf，且只前进不回退',
   assert.match(sync, /const merged = withLocalProg\(books\[i\]\);/, '合并必须走 withLocalProg');
   assert.match(sync, /if \(merged === books\[i\]\) return;/, '服务端镜像更新时不得用本地旧值覆盖');
   const store = codeOnly(read('public/js/store.js'));
-  assert.match(store, /if \(book\.prog && \(Number\(book\.prog\.updatedAt\) \|\| 0\) >= Number\(p\.updatedAt\)\) return book;/,
-    '时间判据不得丢：服务端更新（另一台设备读得更晚）时要用服务端的');
+  assert.match(store, /const at = Number\(p\.baseAt \?\? p\.updatedAt\) \|\| 0;/, '时间判据不得丢');
+  assert.match(store, /const oldAt = Number\(book\.prog && \(book\.prog\.baseAt \?\? book\.prog\.updatedAt\)\) \|\| 0;/, 'baseAt 优先于客户端 updatedAt');
+  assert.match(store, /if \(book\.prog && oldAt >= at\) return book;/, '服务端更新时要用服务端的');
   assert.match(sync, /local\.setShelfCache\(books\)/, '合并后必须同步快照（下次冷启动的第一帧）');
 });
 

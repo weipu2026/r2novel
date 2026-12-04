@@ -1,6 +1,81 @@
 # 变更说明
 
-> 本文件从 2026-12-03 起维护，一节对应一次发布；待发布/工作区会明确标注。当前发布基线：`d8166a4`（`ccf7170` 之后的文档提交）。
+> 本文件从 2026-12-03 起维护，一节对应一次发布；待发布/工作区会明确标注。当前线上基线：`26fce74`（本轮工作区尚未推送）。
+
+---
+
+## 2026-12-04 · 手机阅读器 P0–P2 + P1–P3 审计修复（工作区，待发布）
+
+| 项 | 内容 |
+|---|---|
+| 状态 | **工作区修改，尚未 commit / push**；线上基线仍是 `26fce74` |
+| 范围 | 系统返回键 / 目录搜索与跳章 / 字号行距锚定 / 手机底栏收敛 / 章内进度线 / 离线状态与删除；上传 replace/append 回滚、发布快照、进度 OCC、root 滞后兜底、插章幂等 |
+| 测试 | 713 项 / 60 文件；新增 `test/mobile-reader.test.mjs`（6 项）与 `test/review-fix-2026-12-04.test.mjs`（11 项）；`review-fix145c` 的切片宽度随 openRead 增长调整，`review-fix147` 由 `updateProgressLine` 保留 `syncStepBtns` 满足 |
+| 门禁 | `npm run check`：`SYNTAX_OK · 114 files` / `CROSS_LAYER_OK · 25` / `MODULE_OK · 26` / `STORE_API_OK · 10 原语` / `SHELL_OK` |
+| 同工作区 | 另含上一轮未提交的书架三行筛选（状态 / 作者 / 标签）与书卡标题两行截断 |
+
+一句话：**把手机阅读从「能读」推到「敢用系统返回键、敢在长书里跳章、调字号不丢位置、断网知道哪本下过」；所有新交互都有源码级回归钉住。**
+
+### P0 · 系统返回键
+- 阅读页历史层分两道：`openRead` 在 `openBook` 前先压一层（覆盖 meta/进度两个往返，弱网下点完书卡按返回不会退出 PWA），`openBook` 揭页后再回调补一次（幂等）；URL 不写 book id。
+- `readOpenSeq` 作废在途开书：系统返回/登出/切视图后，晚到的 `openBook` 不得再揭阅读页；开书失败按「阅读页是否已揭出」分别清历史层或回书架。
+- 系统返回先 `closeTopLayer()`：更多菜单 / 设置 / 目录逐层关闭并把阅读层补回；再按一次才回书架。
+- 顶部返回统一走 `history.back()`，`readerBackPending` 防双击重复退出；登出/会话过期/开书失败都会清历史层，登录页不会被返回键盖回书架。
+- 真机尺寸验证覆盖：返回关更多、返回关目录、返回回书架、前进清理、弱网开书即返回。
+
+### P1 · 目录、字号、底栏
+- 目录抽屉新增搜索框：`42` / `第 42 章` 直接跳，章名模糊过滤最多 80 条；只查内存章表，不发请求。空结果不再让 `markCur()` 在文本节点上取 `dataset` 抛错。
+- 字号/行距改为 `applyTypography` + `typographyAnchor`：变更前记章内比例，下一帧按新高度恢复 `scrollTop`，滑杆拖动锁同一锚点；移除 A−/A＋。
+- 手机底栏 6 → 4：上一章 / `第 x/y 章`（点开目录）/ Aa / 下一章；下载、删除离线、导出进顶栏「⋯」，按钮最小触区 44px，320px 宽不溢出。
+
+### P2 · 进度线与离线
+- 底栏上沿 2px 进度线按「当前章 + 章内比例」连续填充；滚动用 rAF 合并，只重绘不写盘。
+- 更多菜单显示离线状态：`N 章` / `缺 N 章`，支持更新与删除；顶栏「⋯」小圆点表示当前书已离线。
+- 下载改为**先写正文、再写书目**；缺章空串不落库，`offline.getChapter` 把空串按缺失处理，断网显示「加载失败，点按重试」而不是白页。
+- 下载期间换书/登出会中止写入，避免 `clearAll` 之后迟到的 IndexedDB 写把上一会话正文留在本地。
+- `#readScroll` 加 `overscroll-behavior-y: contain`，章首继续下拉不触发页面刷新。
+
+### P1 · 数据安全（本轮审计）
+- 整本替换不再复用旧 `1..N` key：新表用 `newId()` 独立 key，旧正文在 publish 成功前保持原样；replace 首次把原书快照写入 `meta.prev`，连续 replace / 重试保留最早快照。
+- `apiRollback` 的 replace 分支真正恢复 `meta.prev` 的标题/作者/备注/标签/章表/字数/cleanVer/置顶/完结/状态，并恢复每章 `words` 基线；append 只有令牌匹配且整表与 pending 一致时才截断，否则返回 `rolledBack:false / degraded:true`。
+- publish 的 `meta.prev` 与 append `pending` 保留到回收站/同名终判全部通过之后才清理；发布中途 409 仍能完整回滚。
+- 上传 `uploadToExisting()` 在 updateChapters 成功后的 bulk/publish 4xx 也先探测真实状态再决定回滚；`cleanupCreatedBook()` 只在 `creating/missing` 时删，`ready` 不误删。
+- 阅读器 `curRatio()` 排除 `.ch-loading/.ch-retry`，加载占位不再被当成正文写 100%。
+
+### P2 · 逻辑与移动端（本轮审计）
+- 阅读进度队列按书隔离（`progQueued` Map / `progFlight` Set / `progBase` Map）；`onHidden` 在飞时入队；离线队列带 `baseAt` 并按服务端时间轴判新旧，基线未知时保留队列等 `syncFromServer()` 补发；写成功基线只前进不倒退。
+- `apiProgressPut` 的 clamp 写回先比较当前 `updatedAt`，旧比例不覆盖新进度；`apiProgressGet` 对 root 滞后/损坏的 ready 书不再误判 404。
+- `apiChapter` 改为读完整 meta 并校验 key 仍在当前章表；章节响应 `private, no-store`，登出后不再命中浏览器 HTTP 缓存。
+- root.map 滞后时，`apiBookMeta` / `apiChapter` / `apiRawGet` 会经回收站与全量索引复核，ready 书不再被误杀；creating 草稿统一回 409。
+- 单本超过 `CHAPTER_MAX` 时 `wordCount` 按**实际收下的章**重算，不再把被截掉章节的字数算进书架。
+- 标签写入/统计去重；批量改书与标签合并的 `updatedAt` 移入 CAS transform，重试不写回旧时间。
+- 书架/标签 ETag 增加 schema salt（`bv2`/`tv2`），旧客户端不会凭旧 ETag 拿 304 用旧结构。
+- 三行筛选固定为状态 / 作者 / 标签，作品筛选移入工具行；标签云不再截断 12 个；书名与正文标题两行截断。
+
+### P3 · 一致性与冗余清理（本轮审计）
+- 插章增加 `opId` 幂等：客户端按「书 + 章表 + 插入位」派生 16 位 hex，服务端用 `i+opId` 作 key；响应丢失/双击重试只落一章，CAS 内也有重复 key 短路。
+- 建书 meta 补 `chapterCount`，并改为先写 meta 再写 status；status 写失败清理刚写的 meta，少留无人认领草稿。
+- `sweepOrphans()` 的 live 集合加入 `meta.prev.chapters`，防止惰性清扫删掉回滚仍需的正文。
+- 删除无调用方的 `readStatus()`；`apiTrashList()` 的 restorable 按状态区分 creating；OPDS 缺章给提示；`migrateV1()` 条件写失败采用远程 root。
+- 新增回归：`review-fix-2026-12-04.test.mjs` 覆盖建书草稿 409、root 滞后四端点、超限字数、chapterCount、插章串行/并发幂等。
+
+### P3 · 二次审计收口（工作区）
+- `readIndex()` 补回 `incomplete` / `shards`，让 `apiBookMeta` / `apiChapter` / `apiRawGet` / OPDS / 标签 / 建书的 503 fail-closed 分支真正生效；建书只拒绝 `broken` 分片，`missing`（无内容可丢）仍允许重建写入。
+- `editableMeta()` 与 `apiBookMeta()` 共用同一套 root 滞后兜底：`root.map` 漏书时先查回收站，再全量分片确认；分片不完整 503，不再把「能读」的书判成「不能改」。
+- `apiPatchBook()` 的 `idx.save()` 失败不再把已落盘的 meta 报成 500，返回 `503 + indexPending`；重放撞并发软删返回 409，客户端回滚并刷新书架。
+- 插章 `opId` 回放前重读当前 meta/回收站，写后再次复核；章节在回放窗口被并发删除时回收刚写出的正文并返回 409，不再留下无人引用的对象。
+- 书架搜索只匹配书名 / 作者 / 标签：备注不在索引里，移除 `matchTerms` 的 `b.note` 死分支及对应“备注可搜”测试，避免刷新/换设备后语义不一致。
+
+### 验证
+- `npm run check`：`SYNTAX_OK · 114 files` / `CROSS_LAYER_OK · 25` / `MODULE_OK · 26` / `STORE_API_OK · 10 原语` / `SHELL_OK` 全绿。
+- `npm test`：713/713；`mobile-reader.test.mjs` 6 项覆盖 P0–P2 的结构契约，`review-fix-2026-12-04.test.mjs` 11 项覆盖本轮 P1–P3 与二次审计收口的关键回归。
+- Playwright/Edge 390×844、320×700、1280×900：书架、阅读页、更多菜单、目录搜索、字号锚定、离线下载/删除、返回/前进脚本通过。
+
+### 已知边界
+- 离线只做「显式下载整本 + 已下载书的当前章/后 2 章预取」；未下载书不自动缓存，「当前章 + 后 N 章」的自动离线仍是后续项。
+- 书架搜索只覆盖书名 / 作者 / 标签；备注仍保存、可编辑，但不进书架索引，暂不支持备注搜索。
+- 字体族、自动夜间、书签、Wake Lock、超长章虚拟化仍属后续体验项。
+- 本轮未提交/未推送，线上仍是 `26fce74`。
 
 ---
 

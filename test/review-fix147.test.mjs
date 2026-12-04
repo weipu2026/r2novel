@@ -56,8 +56,8 @@ test('A1 作者字段参与匹配（旧实现只查 title/tags → 0 本）', ()
   assert.deepEqual(hit(['烽火戏诸侯']).map((b) => b.title), ['剑来', '雪中悍刀行']);
 });
 
-test('A2 备注字段参与匹配', () => {
-  assert.deepEqual(hit(['想再看一遍']).map((b) => b.title), ['雪中悍刀行']);
+test('A2 备注不参与匹配（备注不在书架索引，不能只在本地乐观值上碰巧命中）', () => {
+  assert.deepEqual(hit(['想再看一遍']), [], '备注未进入 /api/books 索引，不应承诺可搜');
 });
 
 test('A3 多词按 AND 分词（旧实现整串 includes → 「诡秘 之主」0 本）', () => {

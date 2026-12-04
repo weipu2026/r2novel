@@ -75,12 +75,17 @@ test('M2：更新章节表 replace（进度按同名标题保留）', async () =
   );
   assert.equal(r.status, 200);
   assert.equal(r.data.chapterKeys.length, 3);
+  const oldKey = r.data.chapterKeys.includes('1') ? null : '1';
   for (let i = 0; i < 3; i++) {
-    await call(store, req(`/api/books/${id}/chapters/${i + 1}`, { method: 'PUT', cookie, body: '新版正文' + (i + 1) }));
+    await call(store, req(`/api/books/${id}/chapters/${r.data.chapterKeys[i]}`, { method: 'PUT', cookie, body: '新版正文' + (i + 1) }));
   }
   r = await call(store, req(`/api/books/${id}/publish`, { method: 'POST', cookie }));
   assert.equal(r.status, 200);
   assert.equal(r.data.cleanVer, 2, 'replace 后 cleanVer 应 +1');
+  if (oldKey) {
+    const oldRead = await call(store, req(`/api/books/${id}/chapters/${oldKey}`, { cookie }));
+    assert.equal(oldRead.status, 404, 'replace 发布后旧 key 必须 404，旧正文不再可读');
+  }
   r = await call(store, req(`/api/progress/${id}`, { cookie }));
   assert.equal(r.data.ch, 1, '进度应迁移到同名标题所在新位置');
   assert.ok(Math.abs(r.data.ratio - 0.5) < 1e-6);
@@ -326,7 +331,7 @@ test('M2：F16 备注 —— replace 重洗带 note / append 保留旧 note', as
   // replace（模拟重洗全量提交）带 note → 覆盖
   r = await call(store, req(`/api/books/${id}/chapters`, { method: 'POST', cookie, body: { op: 'replace', chapters: ['新1'], note: '重洗备注', wordCount: 5 } }));
   assert.equal(r.status, 200);
-  await call(store, req(`/api/books/${id}/chapters/1`, { method: 'PUT', cookie, body: '新正文。' }));
+  await call(store, req(`/api/books/${id}/chapters/${r.data.chapterKeys[0]}`, { method: 'PUT', cookie, body: '新正文。' }));
   await call(store, req(`/api/books/${id}/publish`, { method: 'POST', cookie }));
   r = await call(store, req(`/api/books/${id}`, { cookie }));
   assert.equal(r.data.note, '重洗备注', 'replace 携带 note 时覆盖');
@@ -538,7 +543,8 @@ test('M2：F19 未上架的半成品书也能软删+彻底清除（上传中途�
   assert.equal(r.status, 200, '未上架半成品也能软删');
   r = await call(store, req('/api/trash', { cookie }));
   const entry = (r.data.books || []).find((b) => b.id === id);
-  assert.ok(entry && entry.restorable, '进入回收站且可恢复');
+  assert.ok(entry, '进入回收站');
+  assert.equal(entry.restorable, false, '未发布半成品恢复回书架只会变成点不开的孤儿，必须标不可恢复');
 
   // 彻底删除 → meta 与已传正文一并清除（purge 按批续调，书小则一次 done）
   let remaining = 1;

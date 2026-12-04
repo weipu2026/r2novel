@@ -1,0 +1,96 @@
+/* ui-filter-layout.test.mjs — 书架三行筛选与标题两行截断（2026-12-04）
+ *
+ * 用户要求：
+ *   第一行「状态：全部 / 未读 / 在读 / 已读完」
+ *   第二行「作者：xxx / xxx」
+ *   第三行「标签：xx / xx / xx」
+ *   正文标题最多两行，多余截断。
+ *
+ * 这组断言守两类容易在后续调 UI 时丢掉的约束：
+ *   ① 三行的标签是真实 DOM 文本，chip 容器在第二列；作者/标签行空时整行隐藏。
+ *   ② 星标 / 完结 / 连载中不再混进标签行，统一收在 #specialFilter；
+ *      `.ch-head h2` 与书架卡 `.card-info em` 都是两行 clamp。
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+const html = read('public/index.html');
+const app = read('public/js/app.js');
+const css = read('public/css/style.css');
+
+const codeOnly = (src) =>
+  src
+    .split('\n')
+    .filter((l) => {
+      const t = l.trim();
+      return t && !t.startsWith('//') && !t.startsWith('*') && !t.startsWith('/*');
+    })
+    .join('\n');
+const appCode = codeOnly(app);
+
+function bodyOf(src, name) {
+  const start = src.indexOf('function ' + name + '(');
+  assert.ok(start > 0, `找不到 ${name}`);
+  const rest = src.slice(start + 10);
+  const m = rest.search(/\n(?:async )?function /);
+  return m >= 0 ? rest.slice(0, m) : rest;
+}
+
+test('三行顺序：状态 → 作者 → 标签，作品筛选移出三行', () => {
+  const iStatus = html.indexOf('id="statusRow"');
+  const iAuthor = html.indexOf('id="authorRow"');
+  const iTag = html.indexOf('id="tagRow"');
+  const iSpecial = html.indexOf('id="specialFilter"');
+  assert.ok(iStatus > 0 && iAuthor > iStatus && iTag > iAuthor, '三行顺序必须是状态 / 作者 / 标签');
+  assert.ok(iSpecial > 0 && iSpecial < iStatus, '作品筛选应在三行之前（工具行），不能占筛选行');
+
+  const status = html.slice(iStatus, iAuthor);
+  const author = html.slice(iAuthor, iTag);
+  const tag = html.slice(iTag);
+  assert.match(status, /<span class="filter-label">状态<\/span>/, '状态行缺标签');
+  assert.match(status, /id="readFilter" class="readfilter"/, '状态 chip 容器缺失');
+  assert.ok(!status.includes('specialFilter'), '作品筛选不得混进状态行');
+  assert.match(author, /<span class="filter-label">作者<\/span>/, '作者行缺标签');
+  assert.match(author, /class="tagcloud authorcloud"/, '作者 chip 容器类被改坏');
+  assert.match(tag, /<span class="filter-label">标签<\/span>/, '标签行缺标签');
+  assert.match(tag, /id="tagCloud" class="tagcloud"/, '标签 chip 容器类被改坏');
+});
+
+test('星标 / 完结 / 连载中从标签行移到 specialFilter，标签行只负责标签', () => {
+  assert.match(appCode, /function renderSpecialFilter\(/);
+  assert.match(appCode, /renderSpecialFilter\(\);/, 'renderShelf 没有调用作品快捷筛');
+  const special = bodyOf(appCode, 'renderSpecialFilter');
+  for (const text of ['★ 星标', '完结', '连载中']) {
+    assert.ok(special.includes(text), `作品快捷筛缺 ${text}`);
+  }
+  const tag = bodyOf(appCode, 'renderTagCloud');
+  assert.ok(!tag.includes('star-chip'), '标签行不应再生成星标 chip');
+  assert.ok(!tag.includes('stateBtn'), '标签行不应再生成完结/连载中 chip');
+  assert.match(tag, /els\.tagRow\.classList\.toggle\('hidden', !tags\.length\)/, '标签为空时整行没有隐藏');
+});
+
+test('筛选行的标签列固定对齐，作者/标签空行用 hidden 收起', () => {
+  const row = css.match(/\.filter-row \{([\s\S]*?)\}/);
+  assert.ok(row, '缺少 .filter-row');
+  assert.match(row[1], /grid-template-columns:\s*3em minmax\(0, 1fr\)/, '标签列没有固定宽度');
+  assert.match(row[1], /column-gap:\s*10px/, '标签与 chip 的间距不对');
+  assert.match(css, /\.filter-label::after \{ content: "："; \}/, '标签后的冒号缺失');
+  assert.match(css, /\.filter-row \.readfilter, \.filter-row \.tagcloud \{ margin: 0; \}/, '行内残留旧 margin');
+  const author = bodyOf(appCode, 'renderAuthorCloud');
+  assert.match(author, /els\.authorRow\.classList\.toggle\('hidden', hide\)/, '作者为空时整行没有隐藏');
+});
+
+test('正文标题与书架书名都限制两行', () => {
+  const chHead = css.match(/\.ch-head h2 \{([\s\S]*?)\}/);
+  assert.ok(chHead, '缺少 .ch-head h2');
+  assert.match(chHead[1], /-webkit-line-clamp:\s*2/, '正文标题没有两行截断');
+  assert.match(chHead[1], /-webkit-box-orient:\s*vertical/);
+  const card = css.match(/\.card-info em \{([\s\S]*?)\}/);
+  assert.ok(card, '缺少 .card-info em');
+  assert.match(card[1], /-webkit-line-clamp:\s*2/, '书架书名没有两行截断');
+});

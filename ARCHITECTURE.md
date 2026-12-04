@@ -2,7 +2,7 @@
 
 > 本文档是**随仓库走的显性契约**：无论谁（另一台电脑的你、未来的你、AI 辅助）改这份代码，
 > 先读这一页。核心原则：**这里列的守卫与约束是历次实测踩坑换来的，改动时只许搬移、不许重写。**
-> 最后更新：2026-12-03（全站审计：乐观写竞态 / 缓存失效 / 关闭收尾 / 批量软删顺序 / 进度钳制等修复落地之后）。
+> 最后更新：2026-12-04（手机阅读器 P0–P2 + P1–P3 审计修复：History 返回栈 / 目录搜索 / 字号锚定 / 四控件底栏 / 章内进度线 / 离线状态可删；replace 回滚 / 发布快照 / 进度 OCC / root 滞后兜底）。
 
 ## 1. 全站地图
 
@@ -13,15 +13,15 @@
 src/router.js (331)   Workers 入口：~25 个 API 端点（apiXxx 函数 + 集中 dispatch）；
                         书架索引 v2 分片存储（openIndex/makeHandle/migrateV1/rebuildIdxRoot，见 §6）
 public/
-  index.html (280)      单页多视图：shelf / upload / read / trash / login，视图切换走 showView()
+  index.html (305)      单页多视图：shelf / upload / read / trash / login，视图切换走 showView()
   js/
     main.js             入口：import { init } from './app.js'
-    app.js (2,087)      宿主：登录/书架/批量/标签/诊断/回收站/阅读入口 + 8 个模块级可变状态（见 §2）
+    app.js (2,380)      宿主：登录/书架/批量/标签/诊断/回收站/阅读入口 + 8 个模块级可变状态（见 §2）
     dom.js (30)         共享 DOM 薄层：els 元素表 + $ / $$ / esc / normTitle + IC（图标字面量，两端共用）
-    reader.js (1,123)     阅读器（交互禁区密度全站最高，改动前必读 §3）
+    reader.js (1,428)     阅读器（交互禁区密度全站最高，改动前必读 §3）
     store.js (368)      api（fetch 封装）+ local（localStorage）+ fmtWords
     cleaner.js (674)    纯函数分章引擎（语义冻结：只动它必须先跑 cleaner.test）
-    offline.js (169)    离线队列（进度/操作的回网补传）
+    offline.js (177)    离线队列（进度/操作的回网补传）+ IndexedDB 书目/章节
     ui.js (61) / exporter.js / shared-const.js   通用薄层（bindBusy/bindToast/busy/toast）/ 导出 / 前后端共享常量
     sw.js (167)         PWA shell 缓存（CACHE 版本号由 CI 部署时 sed 替换成时间戳，本地字面量是占位符）
     upload/ (1,570)     上传域（2026-09-13 拆分完成）：
@@ -36,10 +36,10 @@ public/
       editor.js (413)     编辑章节弹层（就地改标题/正文/插删章）
       rewash.js (28)      重洗确认 + 转交上传链路
     panels/diag.js (220)  残留检查面板（2026-12-03 自 app.js 拆出；宿主能力经 diagCaps() 注入，不 import app.js）
-  css/style.css (1,188) 设计令牌化完毕（--accent 等），断点两套：移动 / ≥900px 桌面
+  css/style.css (1,264) 设计令牌化完毕（--accent 等），断点两套：移动 / ≥900px 桌面
 scripts/dev-server.mjs  本地 :8088，自动读 .dev.vars；R2NOVEL_DATA=<不含斜杠的相对名> 换数据目录
 scripts/verify-deploy.mjs 部署后核验：拉生产静态文件与仓库哈希比对（CI 最后一步自动跑）
-test/                   690 项单测（57 文件；index-shards.test.mjs = 分片专项；_dom-stub.mjs = 前端 UI 模块的零依赖 DOM 桩）；.ui-tests/（gitignored）多套 Playwright 回归
+test/                   713 项单测（60 文件；index-shards.test.mjs = 分片专项；mobile-reader.test.mjs = 手机阅读器 P0–P2；_dom-stub.mjs = 前端 UI 模块的零依赖 DOM 桩）；.ui-tests/（gitignored）多套 Playwright 回归
 数据布局（R2）: meta/idx/{root,s<N>}.json(+.bak) 书架索引 v2 分片 + meta/<id>.json + meta/sec/st/<id> + text/<id>/<key>.txt
                 + raw/<id>.txt + progress/<id>.json + meta/trash.json + meta/index.json(v1 冻结快照)
 ```
@@ -78,7 +78,7 @@ test/                   690 项单测（57 文件；index-shards.test.mjs = 分�
 | `toastTimer` | toast 定时器 | ui.js 的 toast() | — |
 
 `reader.js` 自持 `state`（book/chapters/cur/cache/inflight/toc/dirty/lastSave/failedIdx/pref），
-与 app.js 的边界：`bindReader(root, navCb)` + app 显式调 `reader.openBook/closeReader`。
+与 app.js 的边界：`bindReader(root, navCb, openedCb)` + app 显式调 `reader.openBook/closeReader`。
 
 ## 3. 改动禁区（每条都有实测事故背书，删前先复现原 bug）
 
@@ -91,6 +91,22 @@ test/                   690 项单测（57 文件；index-shards.test.mjs = 分�
   `await api.getProgress()` 与 seq 校验**之后**；`renderChapter` 的 `!state.book` 与
   `state.cur !== idx` 守卫在成功/失败两条路径都要有（防迟到渲染覆盖 + 写坏进度）
 - 失败章 `failedIdx` 不算「读到」：切后台不得把进度写成失败章 0%
+
+**系统返回与阅读浮层（reader.js / app.js，2026-12-04）**
+- `openRead()` 在 `await openBook` **之前**先压 `{r2:'read'}`（覆盖 meta/进度两个往返）；`openBook` 在
+  `onShowView('read')` 后再回调 `onOpened` 补一次（幂等）。**不能只靠后者**：弱网下“已点书卡、阅读页未揭”
+  的几秒按系统返回会直接退出 PWA。`readOpenSeq` 作废在途 openBook；返回/登出/切视图后它不得再揭阅读页。
+  若 `renderChapter` 失败，app 的 `openRead` catch 必须先 `closeReaderIfLoaded()` 再回书架，
+  否则半开阅读器（state.book 仍在）留在后台。
+- `onPopState` 的优先级固定：`closeTopLayer()`（更多/设置/目录任一开）→ 补回阅读层 → 不退出；
+  否则 `saveProgressNow()` 后回书架。URL 不写 book id，历史层只放 `{r2:'read'}`。
+- 顶部返回只调 `history.back()`，不放两条关闭路径；`readerBackPending` 防止双击/双事件重复退出。
+  `finishLogout` / `closeReaderIfLoaded` 必须 `clearReaderHistory()`，否则会话过期后返回键会把登录页盖回书架。
+- 目录搜索只查内存 `state.chapters`：纯数字/「第 N 章」直接给跳转项，其余标题过滤；空结果
+  `li` 没有子按钮，`markCur()` 必须用 `firstElementChild` 并校验 `dataset.idx`（`firstChild` 是文本节点会抛错）。
+- 字号/行距调整先取 `curRatio()` 存 `typographyAnchor`，应用样式后下一帧按新高度恢复 `scrollTop`；
+  滑杆 `pointerdown` 捕获、`pointerup/pointercancel/blur` 释放。拖动期间不得每帧重取锚点
+  （否则落点逐帧漂移）。`updateProgressLine()` 仍要同步 `syncStepBtns()`，测试按函数体钉住。
 
 **书架状态与乐观更新（app.js）**
 - `loadShelf()` 的本地快照**只在 `books` 为空时**使用。快照永远比内存旧，无条件拿它当第一帧，
@@ -312,7 +328,7 @@ npm run check          # 门禁一次跑完五段，任一有问题即 CHECK_FAI
 #      必须完全相同（任一端漏实现一个原语，症状是测试静默失真、零覆盖）
 #   ⑤ SW SHELL 双向比对（SHELL_OK）：public/ 全部静态资源必须在 SHELL 预缓存清单里
 #      （SW MISSING），SHELL 条目必须真实存在（SW UNKNOWN）——手写清单漂移在此被拦
-npm test               # 690 项单测（含 index-shards 分片专项、cleaner 清洗（含水印可读性判据）、editor-ui 章节编辑器 DOM 桩回归）
+npm test               # 713 项单测（含 index-shards 分片专项、mobile-reader 手机阅读器、cleaner 清洗（含水印可读性判据）、editor-ui 章节编辑器 DOM 桩回归）
 # UI 回归（每套独立数据目录、串行跑）：一条命令 `.ui-tests/run-full-regression.sh`
 #   （启服 + 冒烟 + 21 套 UI 同一进程树；⚠️ 沙箱守卫会拦「一次删 >50 文件」，`data-*` 上千文件必撞
 #    → 需 CODEBUDDY_SAFE_DELETE_ENABLED=0。该变量写在脚本**内部 export 无效**（守卫在工具层看

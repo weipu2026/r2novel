@@ -158,25 +158,23 @@ function makeCloud(total) {
   const els = { tagCloud: new El('div') };
   const ui = { tag: '', finished: '', star: false, tagsMore: false };
   const calls = { shelf: 0 };
-  const docEle = new Function('return ' + extractFn(APP_SRC, 'docEle'))();
   const deps = {
     els,
     ui,
-    docEle,
     renderShelf: () => { calls.shelf++; },
     readCounts: () => ({ star: 0 }),
     tagCounts: () => tags,
     TAG_CLOUD_MAX: TAG_MAX,
   };
   const factory = new Function(
-    'els', 'ui', 'docEle', 'renderShelf', 'readCounts', 'tagCounts', 'TAG_CLOUD_MAX',
+    'els', 'ui', 'renderShelf', 'readCounts', 'tagCounts', 'TAG_CLOUD_MAX',
     extractFn(APP_SRC, 'renderTagCloud') + '\nreturn renderTagCloud;'
   );
-  const render = factory(deps.els, deps.ui, deps.docEle, deps.renderShelf, deps.readCounts, deps.tagCounts, deps.TAG_CLOUD_MAX);
+  const render = factory(deps.els, deps.ui, deps.renderShelf, deps.readCounts, deps.tagCounts, deps.TAG_CLOUD_MAX);
   return { render, els, ui, calls, cloud: () => els.tagCloud };
 }
 
-/** 标签云里除「固定三件」（★星标 / 完结 / 连载中）之外的标签 chip */
+/** 标签云里的标签 chip（★星标 / 完结 / 连载中 已在 specialFilter，不在此行） */
 const chipTexts = (el) => el.children
   .filter((c) => c.tagName === 'BUTTON' && !c.classList.contains('tag-more') && /^标签/.test(c.textContent))
   .map((c) => c.textContent);

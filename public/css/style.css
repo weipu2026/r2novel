@@ -424,14 +424,20 @@ li.pv-add .pv-btn { width: 100%; text-align: center; color: var(--accent); borde
 }
 .read-top button, .read-bar button {
   background: none; border: 0; color: var(--read-fg); font-size: var(--fz-base);
-  padding: 6px 8px; cursor: pointer; white-space: nowrap;
+  min-width: 44px; min-height: 44px; padding: 0 10px;
+  display: grid; place-items: center;
+  cursor: pointer; white-space: nowrap;
 }
-/* 方位类按钮的细线图标：方形触区 ≥40px，随字色（即随主题） */
+/* 方位类按钮的细线图标：方形触区 ≥44px，随字色（即随主题） */
 .read-top button .ic, .read-bar button .ic {
   width: 22px; height: 22px; display: block;
 }
-.read-top button:first-child, .read-bar button:first-child,
-.read-bar button:last-child { min-width: 40px; min-height: 40px; display: grid; place-items: center; padding: 0; }
+/* 章号/目录按钮：内容比图标长，但高度仍跟其他按钮一致 */
+.read-bar .read-pos {
+  min-width: 64px; padding: 0 8px;
+  font-size: var(--fz-xs); font-variant-numeric: tabular-nums;
+  letter-spacing: .2px;
+}
 /* #147 B：翻到首/末章时按钮降透明度（aria-disabled 由 syncStepBtns 维护）。
    不能用 pointer-events:none —— 那会让点击穿透到 #readScroll（阅读器空白处点击是翻页），
    反而在「已经是最后一章」时把用户又往前送了一屏。 */
@@ -447,10 +453,10 @@ li.pv-add .pv-btn { width: 100%; text-align: center; color: var(--accent); borde
   padding: 0 6px env(safe-area-inset-bottom);
   display: flex; align-items: center; justify-content: space-between;
 }
-/* 进度线：贴底栏上沿的 2px 细线（看全书进度），热区向上扩到 16px 好点好拖。
+/* 进度线：贴底栏上沿的 2px 细线（看全书进度），热区向上扩到 28px 好点好拖。
    视觉细、热区大——不占任何按钮位，手机底栏按钮排布完全不受影响。 */
 .read-prog {
-  position: absolute; left: 0; right: 0; top: -14px; height: 16px;
+  position: absolute; left: 0; right: 0; top: -26px; height: 28px;
   cursor: pointer; touch-action: none;
 }
 .read-prog::before {
@@ -466,6 +472,7 @@ li.pv-add .pv-btn { width: 100%; text-align: center; color: var(--accent); borde
 #readScroll {
   position: fixed; top: calc(44px + env(safe-area-inset-top)); bottom: calc(46px + env(safe-area-inset-bottom)); left: 0; right: 0;
   overflow-y: auto; -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain; /* 手机在章首继续下拉时不要触发页面级下拉刷新 */
   background: var(--read-bg); color: var(--read-fg);
 }
 #readArt {
@@ -486,6 +493,9 @@ li.pv-add .pv-btn { width: 100%; text-align: center; color: var(--accent); borde
 .ch-head h2 {
   font-size: 1.14em; font-weight: 600; margin: 0 0 8px; letter-spacing: .5px;
   font-family: inherit; overflow-wrap: break-word;
+  /* 正文标题最多两行：超长章名 / 站点残留标题不再把章首撑成半屏。 */
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 .ch-head .ch-meta { font-size: .72em; opacity: .55; font-variant-numeric: tabular-nums; letter-spacing: 1px; }
 /* 章节加载失败的可点重试入口 */
@@ -523,7 +533,20 @@ li.pv-add .pv-btn { width: 100%; text-align: center; color: var(--accent); borde
   border-bottom: 1px solid rgba(255,255,255,.12);
 }
 .drawer-head strong { font-size: var(--fz-md); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 70%; }
-.drawer-head button { background: none; border: 0; color: var(--chrome-fg); font-size: var(--fz-base); cursor: pointer; }
+.drawer-head button { background: none; border: 0; color: var(--chrome-fg); font-size: var(--fz-base); cursor: pointer; min-height: 44px; padding: 0 6px; }
+/* 目录搜索：长书从「加载更多点十几次」变成一次输入。
+   font-size 必须 16px —— iOS Safari 对 <16px 的输入框会自动放大页面。 */
+.drawer-search { padding: 8px 12px 4px; }
+.drawer-search input {
+  width: 100%; height: 44px; box-sizing: border-box;
+  border: 1px solid rgba(255,255,255,.14); border-radius: var(--r-pill);
+  background: rgba(255,255,255,.08); color: var(--chrome-fg);
+  padding: 0 16px; font-size: 16px; outline: none;
+  -webkit-appearance: none; appearance: none;
+}
+.drawer-search input::placeholder { color: rgba(232,230,224,.5); }
+.drawer-search input:focus { border-color: rgba(240,163,94,.6); background: rgba(255,255,255,.11); }
+.toc-empty { padding: 28px 16px; text-align: center; color: rgba(232,230,224,.55); font-size: var(--fz-sm); }
 #tocList { list-style: none; margin: 0; padding: 6px 0 calc(20px + env(safe-area-inset-bottom)); overflow-y: auto; flex: 1; }
 .toc-item {
   display: block; width: 100%; text-align: left; background: none; border: 0;
@@ -598,9 +621,38 @@ li.pv-add .pv-btn { width: 100%; text-align: center; color: var(--accent); borde
   padding: 8px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--panel);
   font-size: var(--fz-base); color: var(--fg); outline: none; flex: none;
 }
+/* 三行筛选：状态 / 作者 / 标签。grid 的第二列固定对齐，chip 换行时不会缩回
+   标签文字下面。作品维度（★星标 / 完结 / 连载中）收进工具行的「作品」弹层，
+   不再占用三行筛选的高度。 */
+.filter-row {
+  display: grid; grid-template-columns: 3em minmax(0, 1fr);
+  column-gap: 10px; align-items: start; margin: 8px 0 2px;
+}
+.filter-label { color: var(--muted); font-size: var(--fz-xs); line-height: 24px; }
+.filter-label::after { content: "："; }
+.filter-main { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px; min-width: 0; }
+.filter-row .readfilter, .filter-row .tagcloud { margin: 0; }
+/* 作品筛选弹层：默认收起，工具行只占一个 64px 左右的按钮位。 */
+.shelf-tools .specialfilter { position: relative; flex: none; }
+.special-summary {
+  display: flex; align-items: center; justify-content: center; height: 100%;
+  padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--r-md);
+  background: var(--panel); color: var(--fg); font-size: var(--fz-base);
+  cursor: pointer; white-space: nowrap; list-style: none;
+}
+.special-summary::-webkit-details-marker { display: none; }
+.special-summary::after { content: "▾"; margin-left: 4px; color: var(--muted); font-size: 10px; }
+.specialfilter[open] .special-summary { border-color: var(--accent); }
+.special-menu {
+  position: absolute; z-index: var(--z-float); top: calc(100% + 6px); right: 0;
+  min-width: 190px; max-width: calc(100vw - 24px);
+  padding: 8px; border: 1px solid var(--line); border-radius: var(--r-md);
+  background: var(--panel); box-shadow: 0 8px 24px rgba(0,0,0,.16);
+  display: flex; flex-wrap: wrap; gap: 6px;
+}
 /* 阅读状态筛选行（全部 / 未读 N / 在读 N / 已读完 N）：与标签云同款 chips，
    单独一行并带计数——书多了「还剩哪些没看」一眼可见 */
-.readfilter { display: flex; gap: 6px; flex-wrap: wrap; margin: 10px 0 2px; }
+.readfilter { display: flex; gap: 6px; flex-wrap: wrap; }
 .readfilter button {
   border: 1px solid var(--line); background: var(--panel); color: var(--muted);
   border-radius: var(--r-pill); padding: 4px 10px; font-size: var(--fz-xs); cursor: pointer;
@@ -608,7 +660,7 @@ li.pv-add .pv-btn { width: 100%; text-align: center; color: var(--accent); borde
 }
 .readfilter button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
 /* 星标筛选是独立维度（可与任一阅读状态叠加），用金色与其它 chip 区分开。
-   注意：星标 chip 已从 #readFilter 挪到 #tagCloud（2026-09-13）——选择器必须挂在 .tagcloud 下，
+   注意：星标 chip 在 #specialFilter（.tagcloud）里——选择器必须挂在 .tagcloud 下，
    否则会被 .tagcloud button / .tagcloud button.on 覆盖成普通「灰字 / 主色调底」，
    金色语义整体丢失、且与「完结」选中态同色不可区分（曾踩此坑，有探针 audit-star-chip.mjs 守着）。 */
 /* 金色 chip 的文字与选中底都走 --mark-ink：#a97c1a 白底只有 3.76（11px 文字要 4.5），
@@ -616,17 +668,13 @@ li.pv-add .pv-btn { width: 100%; text-align: center; color: var(--accent); borde
    --mark 留给图形（★ / 金条），两者同色相、不同明度，语义不混。 */
 .tagcloud button.star-chip { color: var(--mark-ink); }
 .tagcloud button.star-chip.on { background: var(--mark-ink); border-color: var(--mark-ink); color: #fff; }
-.tagcloud { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0 2px; }
+.tagcloud { display: flex; gap: 6px; flex-wrap: wrap; }
 .tagcloud button {
   border: 1px solid var(--line); background: var(--panel); color: var(--muted);
   border-radius: var(--r-pill); padding: 4px 10px; font-size: var(--fz-xs); cursor: pointer;
 }
 .tagcloud button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
-.tagcloud-sep { color: var(--muted); font-size: var(--fz-xs); align-self: center; }
-/* 作者筛选行的前缀标签（2026-12-03）：**不能**复用 .tagcloud-sep —— 那个类在小屏被改成
-   「隐形整行断行器」（flex-basis:100%; visibility:hidden），当文字标签用会直接看不见。 */
-.tagcloud .cloud-label { color: var(--muted); font-size: var(--fz-xs); align-self: center; margin-right: 2px; }
-/* 空筛选行不占高度：作者行在「只有一个作者」时整行不渲染，空 div 仍会吃掉 8px 外边距 */
+/* 空筛选行不占高度：作者只有 1 位、库里没有标签时，整行由 JS 加 .hidden。 */
 .tagcloud:empty { display: none; }
 /* 「更多 N ▾」/「收起 ▴」：虚线边框 + 主色字，与实心 chip 区分开 ——
    它不是筛选条件，是展开器（aria-expanded 由 renderTagCloud 维护）。 */
@@ -798,9 +846,39 @@ button.loadmore { display: block; margin: 14px auto 4px; padding: 8px 26px; font
   border-radius: var(--r-md); padding: 8px 12px; font-size: var(--fz-sm); margin-bottom: 12px;
 }
 
-/* ============ M3：阅读顶右按钮组 / 目录加载更多 ============ */
+/* ============ M3：阅读顶右按钮组 / 目录加载更多 / 阅读页「更多」菜单 ============ */
 .read-top-actions { display: flex; align-items: center; flex: none; }
 .read-top-actions button { white-space: nowrap; }
+/* 低频动作（离线/导出）收进顶栏「⋯」：手机顶栏只留返回 + 书名 + 一个入口。
+   菜单贴顶栏下沿，使用与阅读工具栏同一个 --read-chrome，不引入一块独立深色。 */
+.read-more {
+  position: fixed; top: calc(48px + env(safe-area-inset-top)); right: 8px;
+  z-index: var(--z-float);
+  min-width: 196px; padding: 6px;
+  background: var(--read-chrome, var(--chrome));
+  -webkit-backdrop-filter: blur(14px) saturate(1.15);
+  backdrop-filter: blur(14px) saturate(1.15);
+  color: var(--read-fg);
+  border-radius: var(--r-lg);
+  box-shadow: var(--sh-3), inset 0 0 0 1px rgba(127,127,127,.16);
+  animation: sheetdrop var(--t-base) ease-out;
+}
+.read-more button {
+  width: 100%; min-height: 44px; padding: 0 12px;
+  display: flex; align-items: center; gap: 10px;
+  border: 0; border-radius: var(--r-sm); background: none;
+  color: inherit; font-size: var(--fz-base); text-align: left; cursor: pointer;
+}
+.read-more button:hover { background: rgba(127,127,127,.12); }
+.read-more button + button { margin-top: 2px; }
+.read-more .rm-state { margin-left: auto; color: rgba(127,127,127,.95); font-size: var(--fz-xs); }
+@media (prefers-reduced-motion: reduce) { .read-more { animation: none; } }
+/* 「⋯」上一个小圆点：不打开菜单也能一眼知道这本已离线 */
+#readMoreBtn { position: relative; }
+#readMoreBtn.offline-on::after {
+  content: ''; position: absolute; top: 8px; right: 8px;
+  width: 6px; height: 6px; border-radius: 50%; background: var(--mark);
+}
 #tocMore { display: block; margin: 10px auto 18px; }
 
 /* ============ 桌面端（>=900px）布局调优 ============ */
@@ -939,6 +1017,7 @@ button.loadmore { display: block; margin: 14px auto 4px; padding: 8px 26px; font
   .read-top { left: 264px; padding-left: 18px; padding-right: 18px; height: calc(52px + env(safe-area-inset-top)); }
   .read-top span { font-size: var(--fz-lg); }
   .read-top button, .read-bar button { font-size: var(--fz-md); padding: 8px 12px; }
+  .read-more { top: calc(56px + env(safe-area-inset-top)); right: 18px; }
   .read-bar { left: 264px; height: calc(54px + env(safe-area-inset-bottom)); padding: 0 12px env(safe-area-inset-bottom); }
   #readScroll { left: 264px; top: calc(52px + env(safe-area-inset-top)); bottom: calc(54px + env(safe-area-inset-bottom)); }
   #view-read.side-collapsed .read-top { left: 44px; }
@@ -1087,9 +1166,10 @@ button.danger:hover { background: var(--danger-weak); }
   .top { padding: calc(10px + env(safe-area-inset-top)) 12px 8px; }
   .top-actions { gap: 6px; }
   .brand-name { font-size: var(--fz-lg); }
-  /* 「★星标 / 完结 / 连载中」三个组织 chip 独占一行：分隔符在手机上改为整行断行
-     （flex-basis:100% 强制换行、本体隐藏），标签 chips 从下一行起排；桌面仍内联。 */
-  .tagcloud-sep { flex-basis: 100%; height: 0; line-height: 0; visibility: hidden; margin: 0; }
+  /* 三行筛选在手机上压缩标签列；作品筛选在工具行内以「作品」按钮打开弹层。 */
+  .filter-row { grid-template-columns: 2.8em minmax(0, 1fr); column-gap: 8px; margin-top: 6px; }
+  .special-summary { padding: 8px 8px; font-size: var(--fz-xs); }
+  .special-menu { right: 0; min-width: 176px; }
   .top-actions button { padding: 6px 8px; font-size: var(--fz-xs); }
   .top-actions button.primary { padding: 6px 8px; font-size: var(--fz-xs); }
 

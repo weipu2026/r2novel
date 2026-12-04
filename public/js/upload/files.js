@@ -8,11 +8,12 @@
 import { els } from '../dom.js';
 import { api } from '../store.js';
 import { busy, busyDone, toast } from '../ui.js';
+import { CHAPTER_MAX } from '../shared-const.js';
 import { host } from './ctx.js';
 import { buildBookPayload } from './payload.js';
 import { hint, isAutoTitle, prepareFile, resetAutoTitle, setAutoTitle } from './prepare.js';
 import { resetEncChoice, runPreview } from './preview.js';
-import { setProg, uploadChapters } from './upload.js';
+import { cleanupCreatedBook, setProg, uploadChapters } from './upload.js';
 import * as upSession from './session.js';
 
 export function openUpload(opts = {}) {
@@ -182,7 +183,7 @@ async function importBatch(files, prevNoSplit = false) {
         // 窗口后才读正文，期间控件切换会就地替换 preview 造成标题/正文错位
         // 深拷贝而非同引用：同引用时用户在上传中改标题/删章会就地改写冻结数组 → 标题已按旧值发给
         // 服务端、正文却按新表读 → 错配；splice 更是整体错位一格（2026-10-06 审计 P1-3）
-        sess.frozenChapters = sess.preview.chapters.map((c) => ({ ...c }));
+        sess.frozenChapters = sess.preview.chapters.slice(0, CHAPTER_MAX).map((c) => ({ ...c }));
         const preview = upSession.current().preview;
         if (!preview || !preview.chapters.length) {
           fail++;
@@ -205,8 +206,8 @@ async function importBatch(files, prevNoSplit = false) {
       } catch (e) {
         fail++;
         if (upSession.createdId()) {
-          // 失败时把停在 creating 的半成品移入回收站，不留孤儿数据
-          await api.deleteBook(upSession.createdId()).catch(() => {});
+          // 只清理确认未发布的草稿；publish 已成功但响应丢失时 probe 会报 ready，不能误删。
+          await cleanupCreatedBook(upSession.createdId());
           upSession.setCreatedId(null);
         }
       } finally {

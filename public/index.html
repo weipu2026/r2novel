@@ -78,14 +78,29 @@
         <option value="title">书名</option>
         <option value="words">字数</option>
       </select>
+      <details id="specialFilter" class="specialfilter">
+        <summary class="special-summary" title="星标 / 完结 / 连载中">作品</summary>
+        <div id="specialMenu" class="tagcloud special-menu" aria-label="作品筛选"></div>
+      </details>
     </div>
-    <!-- 阅读状态筛选：书多了靠它一眼分出「还剩哪些没看」。
-         左侧「全部」是总重置入口，会同时清掉关键词 / 标签 / 作者 / 完结 / 阅读状态 / 星标六个维度 -->
-    <div id="readFilter" class="readfilter"></div>
+    <!-- 三行筛选：状态 / 作者 / 标签。星标/完结/连载中收进工具行的「作品」弹层，
+         不再占用三行筛选的高度。 -->
+    <div id="statusRow" class="filter-row">
+      <span class="filter-label">状态</span>
+      <div class="filter-main">
+        <div id="readFilter" class="readfilter"></div>
+      </div>
+    </div>
     <!-- 作者筛选行（2026-12-03）：作者是比标签更上层的分类，单独一行。
          只有 1 个作者时整行不渲染（筛了等于没筛），见 renderAuthorCloud -->
-    <div id="authorCloud" class="tagcloud authorcloud"></div>
-    <div id="tagCloud" class="tagcloud"></div>
+    <div id="authorRow" class="filter-row hidden">
+      <span class="filter-label">作者</span>
+      <div id="authorCloud" class="tagcloud authorcloud"></div>
+    </div>
+    <div id="tagRow" class="filter-row hidden">
+      <span class="filter-label">标签</span>
+      <div id="tagCloud" class="tagcloud"></div>
+    </div>
     <p class="section-label">全部书籍 <span id="filterNote" class="muted"></span> <span id="shelfCount" class="count muted"></span></p>
     <div id="bookGrid" class="grid"></div>
     <button id="loadMoreBtn" class="ghost loadmore hidden" type="button">加载更多 ↓</button>
@@ -204,10 +219,17 @@
     </button>
     <span id="readTopTitle"></span>
     <div class="read-top-actions">
-      <button data-act="download" type="button" title="下载整本离线">离线</button>
-      <button data-act="export" type="button" title="导出清洗后 txt">导出</button>
-      <button data-act="toc" type="button" title="目录">目录</button>
+      <button id="readMoreBtn" data-act="more" type="button" title="更多" aria-label="更多阅读操作" aria-haspopup="true" aria-expanded="false">⋯</button>
     </div>
+  </div>
+  <!-- 阅读页「更多」：低频动作不占顶栏，避免手机书名被挤成一两个字 -->
+  <div id="readMore" class="read-more hidden" role="menu" aria-label="更多阅读操作">
+    <button data-act="download" type="button" role="menuitem">
+      <span id="offlineDownloadLabel">下载整本离线</span>
+      <span id="offlineState" class="rm-state"></span>
+    </button>
+    <button id="offlineDelete" data-act="offlineDelete" class="hidden" type="button" role="menuitem">删除离线缓存</button>
+    <button data-act="export" type="button" role="menuitem">导出 txt</button>
   </div>
   <div id="readScroll">
     <article id="readArt"></article>
@@ -218,15 +240,13 @@
     <!-- R150 P3-19：原来是 role="slider"，但它不可聚焦、也没有任何键盘操作 ——
          读屏会念「滑块，用左右方向键调整」而实际毫无反应。它是**进度指示**（点击跳章只是
          附带的鼠标增强），progressbar 才是诚实的角色。 -->
-    <div id="readProg" class="read-prog" role="progressbar" aria-label="阅读进度" aria-valuemin="1" aria-valuenow="1" aria-valuemax="1" title="点击跳到对应章节">
+    <div id="readProg" class="read-prog" role="progressbar" aria-label="阅读进度" aria-valuemin="1" aria-valuenow="1" aria-valuemax="1" title="轻点预览章节，再点跳转；拖动松手跳转">
       <div id="readProgFill" class="read-prog-fill"></div>
     </div>
     <button data-act="prev" type="button" title="上一章" aria-label="上一章">
       <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 17l-5-5 5-5M18 17l-5-5 5-5"/></svg>
     </button>
-    <button data-act="toc" type="button">目录</button>
-    <button data-act="fontDown" type="button" title="减小字号">A−</button>
-    <button data-act="fontUp" type="button" title="增大字号">A＋</button>
+    <button id="readPos" data-act="toc" type="button" class="read-pos" title="打开目录" aria-label="打开目录">第 1/1 章</button>
     <button data-act="pref" type="button" title="字号/行距/背景">Aa</button>
     <button data-act="next" type="button" title="下一章" aria-label="下一章">
       <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 17l5-5-5-5M6 17l5-5-5-5"/></svg>
@@ -258,6 +278,9 @@
     <div class="drawer-head">
       <strong id="tocTitle"></strong>
       <button data-act="tocClose" type="button">关闭 ✕</button>
+    </div>
+    <div class="drawer-search">
+      <input id="tocSearch" type="search" placeholder="搜索章名 / 输入第 N 章" aria-label="搜索章节或输入章号跳转" enterkeyhint="go" autocomplete="off" spellcheck="false">
     </div>
     <ul id="tocList"></ul>
     <button id="tocMore" class="ghost hidden" type="button">加载更多章节</button>

@@ -246,8 +246,14 @@ async function runAll() {
     method: 'POST',
     body: { op: 'replace', chapters: ['第2章', '第1章', '新章 终'], wordCount: 30 },
   });
-  check('M2 update replace 重建章表', r.status === 200 && r.data.chapterKeys.length === 3);
-  for (let i = 0; i < 3; i++) await api(`/api/books/${idReplace}/chapters/${i + 1}`, { method: 'PUT', body: '新正文' + i });
+  // replace 会给每一章生成独立 newId key（不再复用 1..N）：后续传正文/插入/编辑都必须
+  // 以响应里的 chapterKeys 为准。这里曾硬编码 1..3，导致新 key 上线后冒烟全链路假失败。
+  const replaceKeys = Array.isArray(r.data.chapterKeys) ? r.data.chapterKeys : [];
+  check('M2 update replace 重建章表', r.status === 200 && replaceKeys.length === 3);
+  check('M2 replace 使用独立章 key', replaceKeys.length === 3 && replaceKeys.every((k) => /^n_/.test(k)));
+  for (let i = 0; i < replaceKeys.length; i++) {
+    await api(`/api/books/${idReplace}/chapters/${encodeURIComponent(replaceKeys[i])}`, { method: 'PUT', body: '新正文' + i });
+  }
   await api(`/api/books/${idReplace}/publish`, { method: 'POST' });
   r = await api(`/api/books/${idReplace}`);
   check('M2 replace 后 cleanVer+1', r.data.cleanVer === 2 && r.data.chapters[0].title === '第2章');
@@ -259,24 +265,27 @@ async function runAll() {
     method: 'POST',
     body: { op: 'append', chapters: ['追加1', '追加2'] },
   });
-  check('M2 append key 续接', r.data.chapterKeys.length === 5 && r.data.chapterKeys[3] === '4' && r.data.chapterKeys[4] === '5');
-  for (const k of ['4', '5']) await api(`/api/books/${idReplace}/chapters/${k}`, { method: 'PUT', body: '追加' + k });
+  const appendKeys = Array.isArray(r.data.chapterKeys) ? r.data.chapterKeys : [];
+  check('M2 append key 续接', appendKeys.length === 5 && appendKeys[3] === '4' && appendKeys[4] === '5');
+  for (const k of appendKeys.slice(3)) {
+    await api(`/api/books/${idReplace}/chapters/${encodeURIComponent(k)}`, { method: 'PUT', body: '追加' + k });
+  }
   await api(`/api/books/${idReplace}/publish`, { method: 'POST' });
   r = await api(`/api/books/${idReplace}`);
   check('M2 append 后共 5 章', r.data.chapterCount === 5);
 
   /* ============== v1.1 已发布书章节就地编辑 ============== */
   console.log('\n[ v1.1 章节编辑 ]');
-  // 改标题 + 改正文
-  r = await api(`/api/books/${idReplace}/chapters/3`, { method: 'PATCH', body: { title: '新章 终（改名）' } });
+  // 改标题 + 改正文（replace 后的章 key 是 newId，按响应 key 定位）
+  r = await api(`/api/books/${idReplace}/chapters/${encodeURIComponent(replaceKeys[2])}`, { method: 'PATCH', body: { title: '新章 终（改名）' } });
   check('v1.1 PATCH 改标题', r.status === 200 && r.data.title === '新章 终（改名）' && r.data.cleanVer >= 3);
   const editBody = '这是就地编辑后的第2章正文内容。';
-  r = await api(`/api/books/${idReplace}/chapters/2`, { method: 'PATCH', body: { content: editBody } });
+  r = await api(`/api/books/${idReplace}/chapters/${encodeURIComponent(replaceKeys[1])}`, { method: 'PATCH', body: { content: editBody } });
   check('v1.1 PATCH 改正文', r.status === 200 && r.data.wordCount > 0);
-  r = await api(`/api/books/${idReplace}/chapters/2`);
+  r = await api(`/api/books/${idReplace}/chapters/${encodeURIComponent(replaceKeys[1])}`);
   check('v1.1 新正文可取', r.status === 200 && r.text === editBody);
   // 中间插入 + 末尾追加 + 删除
-  r = await api(`/api/books/${idReplace}/chapters/insert`, { method: 'POST', body: { after: '3', title: '插入章', content: '插进来的正文。' } });
+  r = await api(`/api/books/${idReplace}/chapters/insert`, { method: 'POST', body: { after: replaceKeys[2], title: '插入章', content: '插进来的正文。' } });
   check('v1.1 中部插入（独立 key）', r.status === 200 && r.data.chapterCount === 6 && /^n_/.test(r.data.key || ''));
   const insKey = r.data.key;
   r = await api(`/api/books/${idReplace}/chapters/${insKey}`);

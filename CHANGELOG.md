@@ -1,14 +1,25 @@
 # 变更说明
 
-> 本文件从 2026-12-03 起维护，一节对应一次发布；待发布/工作区会明确标注。当前线上基线：`26fce74`（本轮工作区尚未推送）。
+> 本文件从 2026-12-03 起维护，一节对应一次发布；待发布/工作区会明确标注。当前线上 Worker：`5423834`；部署冒烟脚本修复见 2026-12-05 节。
 
 ---
 
-## 2026-12-04 · 手机阅读器 P0–P2 + P1–P3 审计修复（工作区，待发布）
+## 2026-12-05 · 部署冒烟修复（工作区，待发布）
 
 | 项 | 内容 |
 |---|---|
-| 状态 | **工作区修改，尚未 commit / push**；线上基线仍是 `26fce74` |
+| 状态 | Worker `5423834` 已成功部署；GitHub Actions 在「生产冒烟」失败 |
+| 根因 | replace 已改为 `newId()` 独立章 key，但 `scripts/smoke.mjs` 仍按旧契约硬编码 `1..N`：正文写不进新章表 → publish 抽样失败 → 后续 v1.1 编辑全链路 409 |
+| 修复 | 冒烟统一使用 replace/append 响应里的 `chapterKeys` 定位正文、PATCH 与插入位置；补「replace 使用独立章 key」断言 |
+| 验证 | 本地 dev-server + `SMOKE_CLEANUP=1`：55/55；单测 713/713；`npm run check` 全绿 |
+
+---
+
+## 2026-12-04 · 手机阅读器 P0–P2 + P1–P3 审计修复（已推送 `5423834`）
+
+| 项 | 内容 |
+|---|---|
+| 状态 | 已推送并部署；Actions 因本文上一节的冒烟脚本旧契约在「生产冒烟」失败 |
 | 范围 | 系统返回键 / 目录搜索与跳章 / 字号行距锚定 / 手机底栏收敛 / 章内进度线 / 离线状态与删除；上传 replace/append 回滚、发布快照、进度 OCC、root 滞后兜底、插章幂等 |
 | 测试 | 713 项 / 60 文件；新增 `test/mobile-reader.test.mjs`（6 项）与 `test/review-fix-2026-12-04.test.mjs`（11 项）；`review-fix145c` 的切片宽度随 openRead 增长调整，`review-fix147` 由 `updateProgressLine` 保留 `syncStepBtns` 满足 |
 | 门禁 | `npm run check`：`SYNTAX_OK · 114 files` / `CROSS_LAYER_OK · 25` / `MODULE_OK · 26` / `STORE_API_OK · 10 原语` / `SHELL_OK` |

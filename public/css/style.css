@@ -632,11 +632,18 @@ li.pv-add .pv-btn { width: 100%; text-align: center; color: var(--accent); borde
   font-size: var(--fz-base); color: var(--fg); outline: none; flex: none;
 }
 /* 三行筛选：状态 / 作者 / 标签。grid 的第二列固定对齐，chip 换行时不会缩回
-   标签文字下面。星标/完结/连载中并入状态行，与阅读状态同组；工具行只留搜索/排序。 */
+   标签文字下面。星标/完结/连载中并入状态行，与阅读状态同组；工具行只留搜索/排序。
+   三行收进一块浅底面板：行与行之间用发丝线分开，标签列不再裸飘在页面背景上。 */
+.filter-panel {
+  margin: 10px 0 4px; padding: 0 14px;
+  background: var(--surface-2); border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+}
 .filter-row {
   display: grid; grid-template-columns: 3em minmax(0, 1fr);
-  column-gap: 10px; align-items: start; margin: 8px 0 2px;
+  column-gap: 10px; align-items: start; margin: 0; padding: 9px 0;
 }
+.filter-row:not(.hidden) + .filter-row:not(.hidden) { border-top: 1px solid var(--line-soft); }
 .filter-label { color: var(--muted); font-size: var(--fz-xs); line-height: 24px; }
 .filter-label::after { content: "："; }
 .filter-main { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px; min-width: 0; }
@@ -650,6 +657,8 @@ li.pv-add .pv-btn { width: 100%; text-align: center; color: var(--accent); borde
    触屏宽度统一用 16px（桌面端保留原来的紧凑字号）。
    同一断点收起状态行中的竖分隔线：换行时它会悬在新行开头。 */
 @media (max-width: 899px) {
+  .filter-panel { margin: 8px 0 2px; padding: 0 10px; border-radius: var(--r-md); }
+  .filter-row { grid-template-columns: 2.8em minmax(0, 1fr); column-gap: 8px; padding: 7px 0; }
   .shelf-tools .search, .shelf-tools .sort { font-size: var(--fz-lg); }
   .filter-row .special-menu { padding-left: 0; border-left: 0; }
   /* 筛选 chip 视觉仍轻薄，但手机触控热区从约 24px 提到 32px。 */
@@ -657,21 +666,75 @@ li.pv-add .pv-btn { width: 100%; text-align: center; color: var(--accent); borde
     display: inline-flex; align-items: center;
     min-height: 32px; padding-top: 6px; padding-bottom: 6px;
   }
+  /* 作者/标签在手机上改成单行横向滚动：名字一长就会把「更多」单独顶到
+     第二行（截图里尤其明显），两行 chip 比一行滚动更碎。横向滚动保留
+     所有入口，视觉上仍是干净的三行；桌面端不滚，照常换行。 */
+  .filter-row > .tagcloud {
+    flex-wrap: nowrap;
+    overflow-x: auto; overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    padding: 3px 18px 3px 0;
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 10px), transparent 100%);
+    mask-image: linear-gradient(to right, #000 calc(100% - 10px), transparent 100%);
+  }
+  .filter-row > .tagcloud::-webkit-scrollbar { display: none; }
+  /* 有横向溢出时给一个不可点的右向提示；真正的展开入口仍在滚动条末尾的「更多」。
+     没有溢出就不显示，避免只有两三个作者/标签时也暗示还能滑。 */
+  .filter-row.cloud-scrollable { position: relative; }
+  .filter-row.cloud-scrollable > .tagcloud { margin-right: 20px; }
+  .filter-row.cloud-scrollable::after {
+    content: "›";
+    position: absolute; right: 0; top: 50%; transform: translateY(-50%);
+    width: 20px; padding-right: 2px;
+    color: var(--muted); font-size: var(--fz-lg); line-height: 1;
+    text-align: right; pointer-events: none;
+    background: linear-gradient(to right, transparent, var(--surface-2) 60%);
+  }
 }
 /* 阅读状态 / 作者 / 标签 / 作品状态共用同一枚 chip：
-   尺寸、边框、选中态只有一处定义，后续不会再出现「标签行改了、状态行没改」的漂移。 */
+   尺寸、边框、选中态只有一处定义，后续不会再出现「标签行改了、状态行没改」的漂移。
+   未选中态在浅底面板上走透明底，避免一排白胶囊压过正文。 */
 .readfilter, .tagcloud { display: flex; gap: 6px; flex-wrap: wrap; }
 .chip {
-  border: 1px solid var(--line); background: var(--panel); color: var(--muted);
+  flex: none; white-space: nowrap;
+  border: 1px solid var(--line); background: transparent; color: var(--muted);
   border-radius: var(--r-pill); padding: 4px 10px; font-size: var(--fz-xs); cursor: pointer;
   font-variant-numeric: tabular-nums;
+  transition: background var(--t-fast), border-color var(--t-fast), color var(--t-fast);
 }
+.chip:hover { background: var(--surface-1); border-color: #cbb59c; color: var(--fg); }
 .chip.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.chip.on:hover { background: var(--accent); border-color: var(--accent); color: #fff; }
 /* 320px 极窄屏：4 个阅读状态 chip 的 6px 间距会多出约 2px，最后一个被迫换行。
    只在这一档收成 4px，390+ 仍保留原来的呼吸感；上下 padding 同时守住 6px 触控高度。 */
 @media (max-width: 360px) {
   .readfilter { gap: 4px; }
   .readfilter button { padding: 6px 9px; }
+  /* 320px 下 4 个阅读状态 + 3 个作品状态会落成三行，比横向滑一行的代价更大。
+     这一档把状态行也收成单行滚动；作者/标签行同款右向提示。 */
+  .filter-main {
+    flex-wrap: nowrap;
+    overflow-x: auto; overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    margin-right: 20px; padding: 3px 12px 3px 0;
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 10px), transparent 100%);
+    mask-image: linear-gradient(to right, #000 calc(100% - 10px), transparent 100%);
+  }
+  .filter-main::-webkit-scrollbar { display: none; }
+  .filter-main .readfilter, .filter-main .special-menu { flex-wrap: nowrap; flex: none; }
+  #statusRow { position: relative; }
+  #statusRow::after {
+    content: "›";
+    position: absolute; right: 0; top: 50%; transform: translateY(-50%);
+    width: 20px; padding-right: 2px;
+    color: var(--muted); font-size: var(--fz-lg); line-height: 1;
+    text-align: right; pointer-events: none;
+    background: linear-gradient(to right, transparent, var(--surface-2) 60%);
+  }
 }
 /* 星标筛选是独立维度（可与任一阅读状态叠加），用金色与其它 chip 区分开。
    注意：星标 chip 在状态行 #specialMenu（.tagcloud）里——选择器必须挂在 .tagcloud 下，
@@ -684,10 +747,14 @@ li.pv-add .pv-btn { width: 100%; text-align: center; color: var(--accent); borde
 .tagcloud button.star-chip.on { background: var(--mark-ink); border-color: var(--mark-ink); color: #fff; }
 /* 空筛选行不占高度：作者只有 1 位、库里没有标签时，整行由 JS 加 .hidden。 */
 .tagcloud:empty { display: none; }
-/* 「更多 N ▾」/「收起 ▴」：虚线边框 + 主色字，与实心 chip 区分开 ——
-   它不是筛选条件，是展开器（aria-expanded 由 renderTagCloud 维护）。 */
-.tagcloud button.tag-more { border-style: dashed; color: var(--accent); }
-.tagcloud button.tag-more:hover { border-color: var(--accent); }
+/* 「更多 N ▾」/「收起 ▴」：不是筛选条件，是展开器（aria-expanded 由 renderTagCloud 维护）。
+   不再画成虚线胶囊 —— 它和筛选 chip 混在一起时，会让人误以为是另一个筛选维度。
+   保留主色文字和无边框的轻量按钮造型，靠颜色与位置表达「还有内容」。 */
+.tagcloud button.tag-more {
+  border-color: transparent; background: transparent; color: var(--accent);
+  padding-left: 6px; padding-right: 6px;
+}
+.tagcloud button.tag-more:hover { border-color: transparent; background: var(--surface-1); color: var(--accent-ink); }
 .tag-chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
 .tag-chips button {
   border: 1px solid var(--line); background: transparent; color: var(--muted);
@@ -1175,7 +1242,7 @@ button.danger:hover { background: var(--danger-weak); }
   .top-actions { gap: 6px; }
   .brand-name { font-size: var(--fz-lg); }
   /* 三行筛选在手机上压缩标签列；星标/完结/连载中并入状态行（分隔线已在 ≤899 收起）。 */
-  .filter-row { grid-template-columns: 2.8em minmax(0, 1fr); column-gap: 8px; margin-top: 6px; }
+  .filter-row { grid-template-columns: 2.8em minmax(0, 1fr); column-gap: 8px; }
   .top-actions button { padding: 6px 8px; font-size: var(--fz-xs); }
   .top-actions button.primary { padding: 6px 8px; font-size: var(--fz-xs); }
 

@@ -277,6 +277,7 @@ export function init() {
   els.sheet = $('#sheet');
   els.modalMask = $('#modalMask');
   els.modalBox = $('#modalBox');
+  bindFilterBreakpoint(); // 900px 断点切换时同步作者/标签默认窗口（桌面 12/12，手机 5/5）
 
   // 弹层通用关闭：遮罩空白处点击 / Esc。确认弹层走「取消」语义（resolve(false)），
   // 其余弹层直接关；sheet（底部操作菜单）只挂 Esc，避免与打开它的按钮点击冒泡互踩。
@@ -933,12 +934,12 @@ function renderGrid(list) {
   }
 }
 
-/* 标签云默认显示条数：12 个标签在手机上要 4 行 124px（比「全部书籍」标题 + 首排卡片
-   还高），而它是最低频的筛选器（搜过的词有搜索框、读没读有状态行）。
-   折叠到 6 个 + 「更多 N ▾」：桌面收成 1 行、手机从 4 行降到 2 行，首屏省约 60px。
-   不给每个断点单独定条数——固定 5 个已能让两端都落到「比原来少一半行数」，
-   320px 下也不至于让「更多」单独占一行；而按视口切换条数要在 resize 时重渲染（多一条需要维护的状态）。 */
+/* 标签云默认显示条数：桌面版心 1180px 有足够横向空间，默认给 12 个；
+   手机只给 5 个（再多会把首屏挤没），其余收进「更多 N ▾」。
+   两档都用同一条 900px 断点，与 CSS 的桌面/手机分界保持一致；断点变化时由
+   bindFilterBreakpoint 只重画作者/标签两行，不重拉书架。 */
 const TAG_CLOUD_MAX = 5;
+const TAG_CLOUD_MAX_DESKTOP = 12;
 
 let tagCache = null; // 标签计数缓存：books 变化（loadShelf）时才重算，筛选/翻页不重复 O(n) 扫描
 function tagCounts() {
@@ -1013,18 +1014,19 @@ function renderReadFilter() {
 }
 
 /** 作者计数（2026-12-03）：给作者筛选行用，按本数降序。
- *  这里不再硬截断到 12：行内默认只画 6 个（AUTHOR_CLOUD_MAX），其余交给「更多」展开。
- *  若仍截到 12，作者超过 12 位时「更多」展开后仍有作者永远看不到。 */
+ *  这里不再硬截断到 12：行内默认只画当前视口的窗口（桌面 12 / 手机 5），
+ *  其余交给「更多」展开。若仍截到 12，作者超过 12 位时「更多」展开后仍有作者永远看不到。 */
 function authorCounts() {
   return countAuthors(books, 0, ui.author);
 }
 
 const AUTHOR_CLOUD_MAX = 5;
+const AUTHOR_CLOUD_MAX_DESKTOP = 12;
 
 /** 作者筛选行：作者是比标签更上层的分类，独占一行放在阅读状态行与标签云之间。
  *  ★ 只有一个作者时整行不渲染 —— 筛选退化成「永远只有一种结果」，白占一行还挤掉了标签云。
  *  交互与标签一致：单选、再点取消、带本数；「全部」总重置（renderReadFilter）会一并清掉。
- *  手机首屏高度有限：默认只画 AUTHOR_CLOUD_MAX 个，其余收进「更多 N ▾」。 */
+ *  手机首屏高度有限：默认只画 AUTHOR_CLOUD_MAX 个；桌面有空间就画 12 个。 */
 function renderAuthorCloud() {
   const box = els.authorCloud;
   if (!box) return;
@@ -1036,7 +1038,9 @@ function renderAuthorCloud() {
   const hide = list.length < 2 && !ui.author;
   if (els.authorRow) els.authorRow.classList.toggle('hidden', hide);
   if (hide) return;
-  let shown = ui.authorsMore ? list.slice() : list.slice(0, AUTHOR_CLOUD_MAX);
+  const max = (typeof matchMedia === 'function' && matchMedia('(min-width: 900px)').matches)
+    ? AUTHOR_CLOUD_MAX_DESKTOP : AUTHOR_CLOUD_MAX;
+  let shown = ui.authorsMore ? list.slice() : list.slice(0, max);
   // 选中的作者被折叠窗口挤出时补到队首，否则用户看不到是谁在筛、也点不到取消。
   if (ui.author && !shown.some(([name]) => name === ui.author)) {
     const picked = list.find(([name]) => name === ui.author);
@@ -1070,6 +1074,13 @@ function renderAuthorCloud() {
       renderAuthorCloud();
     });
     box.appendChild(more);
+  }
+  // 手机端作者行是单行横向滚动；溢出时给 CSS 一个 .cloud-scrollable 钩子画右向提示。
+  // rAF 等布局完成再量，避免刚 append 时 scrollWidth 还是旧值；测试环境没有 rAF 就跳过。
+  if (typeof requestAnimationFrame === 'function' && els.authorRow) {
+    requestAnimationFrame(() => {
+      els.authorRow.classList.toggle('cloud-scrollable', box.scrollWidth > box.clientWidth + 1);
+    });
   }
 }
 
@@ -1131,11 +1142,13 @@ function renderTagCloud() {
     b.setAttribute('aria-pressed', on ? 'true' : 'false');
     return b;
   };
-  // 折叠：默认只画前 TAG_CLOUD_MAX 个，其余收进「更多 N ▾」。
+  // 折叠：默认只画当前视口的窗口（桌面 12 / 手机 5），其余收进「更多 N ▾」。
   // tags 是**全量**排序结果（后端已去重；老数据即使重复也只按每本一次计数），
   // 当前选中的标签即使排在窗口之外也强制画在最前——否则筛选生效了、界面上却
   // 找不到是哪个标签在起作用，用户只会看到「书少了」而找不到原因。
-  let shown = ui.tagsMore ? tags.slice() : tags.slice(0, TAG_CLOUD_MAX);
+  const max = (typeof matchMedia === 'function' && matchMedia('(min-width: 900px)').matches)
+    ? TAG_CLOUD_MAX_DESKTOP : TAG_CLOUD_MAX;
+  let shown = ui.tagsMore ? tags.slice() : tags.slice(0, max);
   if (ui.tag && !shown.some(([t]) => t === ui.tag)) {
     const picked = tags.find(([t]) => t === ui.tag);
     if (picked) shown = [picked, ...shown];
@@ -1163,6 +1176,25 @@ function renderTagCloud() {
     });
     cloud.appendChild(more);
   }
+  // 同作者行：手机端单行横向滚动，溢出时给右向提示（桌面端由 CSS 的 ≤899 限定）。
+  if (typeof requestAnimationFrame === 'function' && els.tagRow) {
+    requestAnimationFrame(() => {
+      els.tagRow.classList.toggle('cloud-scrollable', cloud.scrollWidth > cloud.clientWidth + 1);
+    });
+  }
+}
+
+/** 桌面/手机切换时只重画作者与标签两行，不重拉书架：
+ *  两档的默认窗口数不同（桌面 12/12，手机 5/5），但底层的 books 数据没变。
+ *  用 matchMedia 的 change 而不是 resize：横竖屏来回拖动时只有跨过 900px 才触发。 */
+let filterBreakpointBound = false;
+function bindFilterBreakpoint() {
+  if (filterBreakpointBound || typeof matchMedia !== 'function') return;
+  filterBreakpointBound = true;
+  const mq = matchMedia('(min-width: 900px)');
+  const sync = () => { renderAuthorCloud(); renderTagCloud(); };
+  if (typeof mq.addEventListener === 'function') mq.addEventListener('change', sync);
+  else if (typeof mq.addListener === 'function') mq.addListener(sync);
 }
 
 /* ---------- 上传表单的常用分类点选（方向2） ---------- */

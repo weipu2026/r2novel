@@ -76,23 +76,26 @@
       </select>
     </div>
     <!-- 三行筛选：状态 / 作者 / 标签。星标/完结/连载中并入状态行，
-         和阅读状态同组；工具行只留搜索与排序。 -->
-    <div id="statusRow" class="filter-row">
-      <span class="filter-label">状态</span>
-      <div class="filter-main">
-        <div id="readFilter" class="readfilter"></div>
-        <div id="specialMenu" class="tagcloud special-menu" aria-label="作品筛选"></div>
+         和阅读状态同组；工具行只留搜索与排序。三行收在同一个浅底面板里，
+         行间用发丝线分隔，避免一串裸 chip 飘在页面上。 -->
+    <div class="filter-panel" role="group" aria-label="筛选">
+      <div id="statusRow" class="filter-row">
+        <span class="filter-label">状态</span>
+        <div class="filter-main">
+          <div id="readFilter" class="readfilter"></div>
+          <div id="specialMenu" class="tagcloud special-menu" aria-label="作品筛选"></div>
+        </div>
       </div>
-    </div>
-    <!-- 作者筛选行（2026-12-03）：作者是比标签更上层的分类，单独一行。
-         只有 1 个作者时整行不渲染（筛了等于没筛），见 renderAuthorCloud -->
-    <div id="authorRow" class="filter-row hidden">
-      <span class="filter-label">作者</span>
-      <div id="authorCloud" class="tagcloud authorcloud"></div>
-    </div>
-    <div id="tagRow" class="filter-row hidden">
-      <span class="filter-label">标签</span>
-      <div id="tagCloud" class="tagcloud"></div>
+      <!-- 作者筛选行（2026-12-03）：作者是比标签更上层的分类，单独一行。
+           只有 1 个作者时整行不渲染（筛了等于没筛），见 renderAuthorCloud -->
+      <div id="authorRow" class="filter-row hidden">
+        <span class="filter-label">作者</span>
+        <div id="authorCloud" class="tagcloud authorcloud"></div>
+      </div>
+      <div id="tagRow" class="filter-row hidden">
+        <span class="filter-label">标签</span>
+        <div id="tagCloud" class="tagcloud"></div>
+      </div>
     </div>
     <p class="section-label">全部书籍 <span id="filterNote" class="muted"></span> <span id="shelfCount" class="count muted"></span></p>
     <div id="bookGrid" class="grid"></div>

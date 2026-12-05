@@ -170,24 +170,6 @@ button { font-family: inherit; }
 /* 计数一律等宽数字：书架总数 / 回收站 / 标签数 / 残留数都会变，比例数字会让整行左右抖动 */
 .count, .tm-count, .diag-count, .trash-item .t-sub { font-variant-numeric: tabular-nums; }
 .count { margin-left: 8px; }
-/* 继续阅读：最近在读的前 3 本（纵排列表态，与全部书籍卡片同形态；桌面自适应列且限宽，不拉满整行） */
-#continueCard { display: grid; gap: 8px; }
-/* 平板档（481~899）：基础规则是单列 → 3 张卡竖叠约 360px，768 下首屏工具区占 64%。
-   手机走横滑（≤480）、桌面走 4 列栅格（≥900），只有这一段被漏掉，在此补上。 */
-@media (min-width: 481px) and (max-width: 899px) {
-  #continueCard {
-    grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
-    gap: 12px;
-  }
-}
-@media (min-width: 900px) {
-  /* 与 .grid 同栅格（190 / 18）：改造前它是 250/840 左对齐的一块、下面书架却铺满 1376，
-     同屏两种版心，像两个页面拼起来。现在最多 3 本占前 3 格，节奏与下方书墙一致。 */
-  #continueCard {
-    grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
-    gap: 18px;
-  }
-}
 .top-actions {
   display: flex; gap: 8px; align-items: center; flex: none;
   flex-wrap: wrap; justify-content: flex-end; /* 手机窄屏按钮自动换行，不撑破视口 */
@@ -622,8 +604,7 @@ li.pv-add .pv-btn { width: 100%; text-align: center; color: var(--accent); borde
   font-size: var(--fz-base); color: var(--fg); outline: none; flex: none;
 }
 /* 三行筛选：状态 / 作者 / 标签。grid 的第二列固定对齐，chip 换行时不会缩回
-   标签文字下面。作品维度（★星标 / 完结 / 连载中）收进工具行的「作品」弹层，
-   不再占用三行筛选的高度。 */
+   标签文字下面。星标/完结/连载中并入状态行，与阅读状态同组；工具行只留搜索/排序。 */
 .filter-row {
   display: grid; grid-template-columns: 3em minmax(0, 1fr);
   column-gap: 10px; align-items: start; margin: 8px 0 2px;
@@ -632,23 +613,17 @@ li.pv-add .pv-btn { width: 100%; text-align: center; color: var(--accent); borde
 .filter-label::after { content: "："; }
 .filter-main { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px; min-width: 0; }
 .filter-row .readfilter, .filter-row .tagcloud { margin: 0; }
-/* 作品筛选弹层：默认收起，工具行只占一个 64px 左右的按钮位。 */
-.shelf-tools .specialfilter { position: relative; flex: none; }
-.special-summary {
-  display: flex; align-items: center; justify-content: center; height: 100%;
-  padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--r-md);
-  background: var(--panel); color: var(--fg); font-size: var(--fz-base);
-  cursor: pointer; white-space: nowrap; list-style: none;
+/* 状态行第二组：与阅读状态同组，但用一条细分隔线区分「作品状态」。
+   手机上如果换行，分隔线会悬在新行开头，故在 ≤899 收起（见下方媒体查询）。 */
+.filter-row .special-menu {
+  padding-left: 10px; border-left: 1px solid var(--line);
 }
-.special-summary::-webkit-details-marker { display: none; }
-.special-summary::after { content: "▾"; margin-left: 4px; color: var(--muted); font-size: 10px; }
-.specialfilter[open] .special-summary { border-color: var(--accent); }
-.special-menu {
-  position: absolute; z-index: var(--z-float); top: calc(100% + 6px); right: 0;
-  min-width: 190px; max-width: calc(100vw - 24px);
-  padding: 8px; border: 1px solid var(--line); border-radius: var(--r-md);
-  background: var(--panel); box-shadow: 0 8px 24px rgba(0,0,0,.16);
-  display: flex; flex-wrap: wrap; gap: 6px;
+/* iOS Safari 对 <16px 的输入框/下拉会自动放大页面；书架是手机主入口，
+   触屏宽度统一用 16px（桌面端保留原来的紧凑字号）。
+   同一断点收起状态行中的竖分隔线：换行时它会悬在新行开头。 */
+@media (max-width: 899px) {
+  .shelf-tools .search, .shelf-tools .sort { font-size: var(--fz-lg); }
+  .filter-row .special-menu { padding-left: 0; border-left: 0; }
 }
 /* 阅读状态筛选行（全部 / 未读 N / 在读 N / 已读完 N）：与标签云同款 chips，
    单独一行并带计数——书多了「还剩哪些没看」一眼可见 */
@@ -659,8 +634,14 @@ li.pv-add .pv-btn { width: 100%; text-align: center; color: var(--accent); borde
   font-variant-numeric: tabular-nums;
 }
 .readfilter button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+/* 320px 极窄屏：4 个阅读状态 chip 的 6px 间距会多出约 2px，最后一个被迫换行。
+   只在这一档收成 4px，390+ 仍保留原来的呼吸感。 */
+@media (max-width: 360px) {
+  .readfilter { gap: 4px; }
+  .readfilter button { padding: 4px 9px; }
+}
 /* 星标筛选是独立维度（可与任一阅读状态叠加），用金色与其它 chip 区分开。
-   注意：星标 chip 在 #specialFilter（.tagcloud）里——选择器必须挂在 .tagcloud 下，
+   注意：星标 chip 在状态行 #specialMenu（.tagcloud）里——选择器必须挂在 .tagcloud 下，
    否则会被 .tagcloud button / .tagcloud button.on 覆盖成普通「灰字 / 主色调底」，
    金色语义整体丢失、且与「完结」选中态同色不可区分（曾踩此坑，有探针 audit-star-chip.mjs 守着）。 */
 /* 金色 chip 的文字与选中底都走 --mark-ink：#a97c1a 白底只有 3.76（11px 文字要 4.5），
@@ -1166,10 +1147,8 @@ button.danger:hover { background: var(--danger-weak); }
   .top { padding: calc(10px + env(safe-area-inset-top)) 12px 8px; }
   .top-actions { gap: 6px; }
   .brand-name { font-size: var(--fz-lg); }
-  /* 三行筛选在手机上压缩标签列；作品筛选在工具行内以「作品」按钮打开弹层。 */
+  /* 三行筛选在手机上压缩标签列；星标/完结/连载中并入状态行（分隔线已在 ≤899 收起）。 */
   .filter-row { grid-template-columns: 2.8em minmax(0, 1fr); column-gap: 8px; margin-top: 6px; }
-  .special-summary { padding: 8px 8px; font-size: var(--fz-xs); }
-  .special-menu { right: 0; min-width: 176px; }
   .top-actions button { padding: 6px 8px; font-size: var(--fz-xs); }
   .top-actions button.primary { padding: 6px 8px; font-size: var(--fz-xs); }
 
@@ -1178,19 +1157,6 @@ button.danger:hover { background: var(--danger-weak); }
   /* minmax(0, 1fr) 而不是 1fr：1fr 的最小值是 auto = 卡片 min-content，
      一旦卡片里有「不可断行的长串」（纯英文书名的整串、超长元信息）就会把整列撑宽、
      顶破视口。minmax(0,1fr) 把列宽钉死在容器上，溢出改由书名/元信息自己省略号消化。 */
-  /* 继续阅读改横向滑动条：3 张竖排卡要占掉约 190px 首屏（实测工具区已吃掉 62%），
-     而它只是「接着读」的快捷入口。横滑只占 1 张卡的高度，首屏多露出约 2 本书；
-     86% 的列宽让下一张露出 47px 作为「还能往左滑」的提示，scroll-snap 让松手停在卡片左缘。
-     不取更窄的 78%：卡片内文宽会掉到 234px，元信息行（需 254px）末尾的「452 万」
-     会被省略号吃掉 —— 那正是上一轮费力保住的东西。 */
-  #continueCard {
-    grid-auto-flow: column;
-    grid-auto-columns: 86%;
-    overflow-x: auto; overflow-y: hidden;
-    scroll-snap-type: x proximity;
-    padding-bottom: 4px;
-  }
-  #continueCard .card { scroll-snap-align: start; }
   .grid { grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .card { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 10px 12px; }
   .card-block { width: 10px; height: 10px; border-radius: 50%; font-size: 0; padding: 0; }

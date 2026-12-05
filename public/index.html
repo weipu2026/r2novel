@@ -55,10 +55,6 @@
     </div>
   </header>
   <main class="shelf-body">
-    <div id="continueWrap" class="hidden">
-      <p class="section-label">继续阅读</p>
-      <div id="continueCard"></div>
-    </div>
     <div id="batchBar" class="batch-bar hidden">
       <span class="bb-count"><strong id="bbCount">0</strong> 本已选</span>
       <button id="bbAll" class="ghost slim" type="button">全选</button>
@@ -78,17 +74,14 @@
         <option value="title">书名</option>
         <option value="words">字数</option>
       </select>
-      <details id="specialFilter" class="specialfilter">
-        <summary class="special-summary" title="星标 / 完结 / 连载中">作品</summary>
-        <div id="specialMenu" class="tagcloud special-menu" aria-label="作品筛选"></div>
-      </details>
     </div>
-    <!-- 三行筛选：状态 / 作者 / 标签。星标/完结/连载中收进工具行的「作品」弹层，
-         不再占用三行筛选的高度。 -->
+    <!-- 三行筛选：状态 / 作者 / 标签。星标/完结/连载中并入状态行，
+         和阅读状态同组；工具行只留搜索与排序。 -->
     <div id="statusRow" class="filter-row">
       <span class="filter-label">状态</span>
       <div class="filter-main">
         <div id="readFilter" class="readfilter"></div>
+        <div id="specialMenu" class="tagcloud special-menu" aria-label="作品筛选"></div>
       </div>
     </div>
     <!-- 作者筛选行（2026-12-03）：作者是比标签更上层的分类，单独一行。

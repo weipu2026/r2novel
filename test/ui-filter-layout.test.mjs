@@ -8,7 +8,7 @@
  *
  * 这组断言守两类容易在后续调 UI 时丢掉的约束：
  *   ① 三行的标签是真实 DOM 文本，chip 容器在第二列；作者/标签行空时整行隐藏。
- *   ② 星标 / 完结 / 连载中不再混进标签行，统一收在 #specialFilter；
+ *   ② 星标 / 完结 / 连载中与阅读状态同在「状态」行，不再占工具行；
  *      `.ch-head h2` 与书架卡 `.card-info em` 都是两行 clamp。
  */
 import { test } from 'node:test';
@@ -41,27 +41,31 @@ function bodyOf(src, name) {
   return m >= 0 ? rest.slice(0, m) : rest;
 }
 
-test('三行顺序：状态 → 作者 → 标签，作品筛选移出三行', () => {
+test('三行顺序：状态 → 作者 → 标签，作品筛选并入状态行', () => {
   const iStatus = html.indexOf('id="statusRow"');
   const iAuthor = html.indexOf('id="authorRow"');
   const iTag = html.indexOf('id="tagRow"');
-  const iSpecial = html.indexOf('id="specialFilter"');
+  const iSpecial = html.indexOf('id="specialMenu"');
   assert.ok(iStatus > 0 && iAuthor > iStatus && iTag > iAuthor, '三行顺序必须是状态 / 作者 / 标签');
-  assert.ok(iSpecial > 0 && iSpecial < iStatus, '作品筛选应在三行之前（工具行），不能占筛选行');
+  assert.ok(iSpecial > iStatus && iSpecial < iAuthor, '星标/完结/连载中应在状态行内，不再占工具行');
 
+  const tools = html.slice(html.indexOf('class="shelf-tools"'), iStatus);
   const status = html.slice(iStatus, iAuthor);
   const author = html.slice(iAuthor, iTag);
   const tag = html.slice(iTag);
+  assert.ok(!tools.includes('specialMenu'), '工具行不应再保留作品筛选入口');
   assert.match(status, /<span class="filter-label">状态<\/span>/, '状态行缺标签');
   assert.match(status, /id="readFilter" class="readfilter"/, '状态 chip 容器缺失');
-  assert.ok(!status.includes('specialFilter'), '作品筛选不得混进状态行');
+  assert.match(status, /id="specialMenu" class="tagcloud special-menu"/, '作品筛选容器缺失');
+  assert.ok(status.indexOf('id="readFilter"') < status.indexOf('id="specialMenu"'), '阅读状态应排在作品状态之前');
+  assert.ok(!html.includes('id="specialFilter"'), '旧「作品」弹层入口未删除');
   assert.match(author, /<span class="filter-label">作者<\/span>/, '作者行缺标签');
   assert.match(author, /class="tagcloud authorcloud"/, '作者 chip 容器类被改坏');
   assert.match(tag, /<span class="filter-label">标签<\/span>/, '标签行缺标签');
   assert.match(tag, /id="tagCloud" class="tagcloud"/, '标签 chip 容器类被改坏');
 });
 
-test('星标 / 完结 / 连载中从标签行移到 specialFilter，标签行只负责标签', () => {
+test('星标 / 完结 / 连载中与阅读状态同组，标签行只负责标签', () => {
   assert.match(appCode, /function renderSpecialFilter\(/);
   assert.match(appCode, /renderSpecialFilter\(\);/, 'renderShelf 没有调用作品快捷筛');
   const special = bodyOf(appCode, 'renderSpecialFilter');

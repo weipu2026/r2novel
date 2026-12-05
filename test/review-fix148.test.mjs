@@ -174,7 +174,7 @@ function makeCloud(total) {
   return { render, els, ui, calls, cloud: () => els.tagCloud };
 }
 
-/** 标签云里的标签 chip（★星标 / 完结 / 连载中 已在 specialFilter，不在此行） */
+/** 标签云里的标签 chip（★星标 / 完结 / 连载中 已在状态行 #specialMenu，不在此行） */
 const chipTexts = (el) => el.children
   .filter((c) => c.tagName === 'BUTTON' && !c.classList.contains('tag-more') && /^标签/.test(c.textContent))
   .map((c) => c.textContent);
@@ -242,29 +242,6 @@ test('②-6 书架有 1180 版心（用 padding 居中，不用 max-width 以免
   const body = ruleBody('  .shelf-body');
   assert.match(body, /padding-left:\s*max\(32px, calc\(\(100% - 1180px\) \/ 2\)\);/, '缺少居中版心');
   assert.ok(!/max-width/.test(body), '不得用 max-width —— 滚动条会被拖到内容右边界');
-});
-
-test('②-7 「继续阅读」与书架同栅格（不再有 840 的独立版心）', () => {
-  // 桌面档（≥900）必须与 .grid 同为 190/18 —— 直接对整段模板断言，不依赖块的出现顺序
-  assert.match(CSS, /#continueCard \{\s*grid-template-columns: repeat\(auto-fill, minmax\(190px, 1fr\)\);\s*gap: 18px;/,
-    '桌面档应复用书架栅格 190/18');
-  assert.ok(!/max-width:\s*840px/.test(CSS), '旧的 840 独立版心必须移除（两块内容两种版心）');
-});
-
-test('②-7b 平板档（481~899）继续阅读不再单列竖叠（768 首屏工具区 64% 的一半来自它）', () => {
-  const at = CSS.indexOf('@media (min-width: 481px) and (max-width: 899px)');
-  assert.ok(at >= 0, '缺少平板档断点');
-  const block = CSS.slice(at, CSS.indexOf('\n}', CSS.indexOf('#continueCard', at)));
-  assert.match(block, /#continueCard/, '平板档必须约束继续阅读');
-  assert.match(block, /grid-template-columns:\s*repeat\(auto-fill, minmax\(190px, 1fr\)\)/, '平板档应铺成一行多列');
-});
-
-test('②-8 手机端继续阅读改横向滑动（列流向 + 86% 卡宽 + 吸附）', () => {
-  assert.ok(/@media \(max-width: 480px\)[\s\S]*#continueCard/.test(CSS), '缺手机断点');
-  const mobile = CSS.slice(CSS.lastIndexOf('@media (max-width: 480px)'));
-  assert.match(mobile, /grid-auto-flow:\s*column/, '应为列流向');
-  assert.match(mobile, /grid-auto-columns:\s*86%/, '86% 是「露出下一张」与「元信息不被截断」的平衡点');
-  assert.match(mobile, /scroll-snap-type:\s*x proximity/, '松手应吸附到卡片左缘');
 });
 
 test('②-9 ⋯ 热区只在粗指针下扩大（鼠标环境不能抢走元信息行右端的点击）', () => {

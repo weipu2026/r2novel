@@ -1,13 +1,13 @@
 /* review-fix147.test.mjs — 功能评审 #147 四组修复的回归
  *
  * 四组问题的共同点：**都不会抛错、界面照常渲染**，只有比对「会话是否建立 / DOM 的禁用态与原因 /
- * 搜索命中的集合 / 继续阅读的取数来源」才能分辨。所以 A/B 的纯函数直接从源码抽出后**真跑**
+ * 搜索命中的集合 / 书架的渲染结果」才能分辨。所以 A/B 的纯函数直接从源码抽出后**真跑**
  * （而不是断言源码里出现了某个字符串），C 用 DOM 桩驱动真实上传链路。
  *
  *   A 搜索只匹配书名/标签 + 多词不分词 → 按作者搜 0 本、「诡秘 之主」0 本
  *   B 首/末章翻页按钮看着可用却毫无反应 → 用户分不清「到头了」还是「卡死」
  *   C 0 字节文件进预览死路（灰按钮没有任何原因说明）
- *   D 「继续阅读」取全量 books → 筛选生效时与网格互相矛盾
+ *   D 「继续阅读」三张卡与默认排序重复 → 已整块移除，书架只保留单一网格
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -219,15 +219,15 @@ test('C3 有字节但清洗后 0 章（纯空白）：禁用必须写明原因',
   assert.match(els.upConfirm.getAttribute('title') || '', /没有可入库的章节/, '0 章时按钮是灰的但没有任何说明');
 });
 
-/* ════════════ D：继续阅读跟随筛选 ════════════ */
+/* ════════════ D：继续阅读移除 ════════════ */
 
-test('D1 继续阅读必须取自 filteredBooks()，不能是全量 books', () => {
+test('D1 继续阅读三张卡已移除，书架只保留单一网格', () => {
   const fn = extractFn(APP_SRC, 'renderShelf');
-  assert.ok(fn.includes('const reading = filteredBooks()'), '继续阅读仍从全量 books 取数 → 与筛选结果矛盾');
-  assert.ok(!/const reading = books\b/.test(fn), '旧的「全量 books」写法还在');
-  // 取数之后必须仍然按「有进度 + 未读完 + 最近阅读」三条过滤，改数据源不等于放松条件
-  assert.ok(fn.includes('b.prog && b.prog.updatedAt > 0 && readState(b) !== \'done\''), '过滤条件被弱化');
-  assert.ok(fn.includes('.slice(0, 3)'), '继续阅读仍应只取前 3 本');
+  assert.ok(!fn.includes('continueCard') && !fn.includes('continueWrap'), 'renderShelf 仍引用继续阅读容器');
+  const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  assert.ok(!html.includes('continueWrap') && !html.includes('continueCard'), '书架 DOM 仍保留继续阅读区块');
+  const css = readFileSync(new URL('../public/css/style.css', import.meta.url), 'utf8');
+  assert.ok(!css.includes('#continueCard'), '样式表仍保留继续阅读规则');
 });
 
 test('D2 filteredBooks 本身不受影响地支持全部筛选维度', () => {

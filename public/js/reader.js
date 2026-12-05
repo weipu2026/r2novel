@@ -142,7 +142,7 @@ export function bindReader(root, navCb, openedCb = null) {
       // 全部位置**：翻到新章后 8 秒内滚到 90% 就点返回，云端仍是「本章 0%」。
       saveProgress();
       // 带上书 id：宿主据此把刚落盘的本地进度合并进书架并立即重绘（见 app.js syncLocalProg），
-      // 不用等 /api/books 往返就能看到「继续阅读」位置前进。
+      // 不用等 /api/books 往返就能看到书架排序位置前进。
       if (onNav) onNav(state.book ? state.book.id : '');
     }
     else if (act === 'pref') togglePref();
@@ -421,7 +421,7 @@ async function renderChapter(idx, restoreRatio) {
     // 等待期间用户已翻到别的章 / 换了书：本次失败作废（否则重试提示会盖在新章正文上）
     if (state.book !== book || state.cur !== idx || state.renderSeq !== renderToken) return;
     // 失败章标记：saveProgress 见到「当前章＝失败章」一律跳过——否则切后台会把
-    // 进度写成「读到该章 0%」，覆盖掉此前的真实位置（跨设备继续阅读会跳错章）
+    // 进度写成「读到该章 0%」，覆盖掉此前的真实位置（跨设备打开会跳错章）
     state.failedIdx = idx;
     state.renderPending = false; // 占位/重试提示都不是正文，比例不可测
     // 网络失败且无离线缓存：给出可点的重试入口（文案与行为对齐）
@@ -450,7 +450,7 @@ async function renderChapter(idx, restoreRatio) {
   paintProgress(idx, 0);
   if (restoreRatio && restoreRatio > 0) {
     // 恢复滚动到目标比例后再存进度：若在此处（滚动位置仍是 0）就保存，
-    // 会把云端进度比例覆盖成 0（章节号对、比例丢——跨设备继续阅读会跳回章首）
+    // 会把云端进度比例覆盖成 0（章节号对、比例丢——跨设备打开会跳回章首）
     state.renderRestoring = true;
     requestAnimationFrame(() => {
       // 迟到帧守卫（L11）：后台标签页会暂停 rAF，切回时这一帧可能落在用户已翻过去的新章上，
@@ -463,7 +463,7 @@ async function renderChapter(idx, restoreRatio) {
       saveProgress();
     });
   } else {
-    saveProgress(); // 翻章即同步云端（一章一次写，频率低）：保证「继续阅读/最近在读」跨设备准确
+    saveProgress(); // 翻章即同步云端（一章一次写，频率低）：保证「最近阅读」排序跨设备准确
   }
   markCur();
   // 预取后续两章（静默）。为什么不是只 +1：连续翻页是阅读的常态，+1 只够覆盖「紧接着的
@@ -1260,7 +1260,7 @@ async function syncFromServer(serverProg, forBookId) {
 }
 
 /* 进度：state.cur 为数组下标（0-based），落盘统一转 1-based 章节号。
- * 本地镜像 + 云端同步一体：翻章立即上云（保证「继续阅读/最近在读」跨设备准确），
+ * 本地镜像 + 云端同步一体：翻章立即上云（保证「最近阅读」排序跨设备准确），
  * 滚动中由 8s 节流与切后台触发；离线入队、回网补传。
  *
  * ⚠️ 写入必须**串行**（progFlight / progQueued）。理由不是性能，是 OCC 的正确性：

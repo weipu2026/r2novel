@@ -3,7 +3,7 @@
  * 用户实报过两例（星标要刷新才显示、点上传几秒没反应），要求「全站审计还有没有这种滞后」。
  * 审计发现这一类缺陷有**同一个源头**：`loadShelf()` 无参时会先用 localStorage 快照重绘，
  * 而快照永远比内存里的 books 旧 —— 任何「写操作后刷新书架」的路径都会先把界面倒回写之前。
- * 受影响的不只是星标：删除的书卡会闪现、已读完角标先消失、继续阅读位置后退、批量删完书目
+ * 受影响的不只是星标：删除的书卡会闪现、已读完角标先消失、书架排序位置后退、批量删完书目
  * 又冒出来。因此这里钉住的是**共性根因**（快照只在内存为空时用），加上三条各自独立的
  * 乐观更新/并行化改动 —— 只修其中一处，其余路径会静默退回原样。
  */
@@ -149,7 +149,7 @@ test('onNavBack：syncLocalProg 必须早于 loadShelf，且只前进不回退',
   const body = bodyOf(app, 'onNavBack');
   const iSync = body.indexOf('syncLocalProg(id)');
   const iLoad = body.indexOf('loadShelf()');
-  assert.ok(iSync > 0, '返回书架时没有合并本地进度——继续阅读卡要等一个往返才动');
+  assert.ok(iSync > 0, '返回书架时没有合并本地进度——书架进度角标要等一个往返才动');
   assert.ok(iLoad > 0, '找不到 loadShelf');
   assert.ok(iSync < iLoad, '必须是「先合并本地进度并重绘，再后台刷新」');
   const sync = bodyOf(app, 'syncLocalProg');

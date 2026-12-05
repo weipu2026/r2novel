@@ -258,8 +258,6 @@ export function init() {
   els.bbOngoing = $('#bbOngoing');
   els.bbDelete = $('#bbDelete');
   els.bbExit = $('#bbExit');
-  els.continueCard = $('#continueCard');
-  els.continueWrap = $('#continueWrap');
   els.grid = $('#bookGrid');
   els.shelfCount = $('#shelfCount');
   els.searchInput = $('#searchInput');
@@ -267,7 +265,6 @@ export function init() {
   els.tagCloud = $('#tagCloud');
   els.authorCloud = $('#authorCloud');
   els.readFilter = $('#readFilter');
-  els.specialFilter = $('#specialFilter');
   els.specialMenu = $('#specialMenu');
   els.authorRow = $('#authorRow');
   els.tagRow = $('#tagRow');
@@ -433,7 +430,7 @@ function onNavBack(id) {
   closeReaderIfLoaded();
   showView('shelf');
   // 阅读器在返回前刚把进度落盘（reader.js 的「出口落盘」），同时写了本地镜像。
-  // 先把镜像合并进内存书架并重绘：继续阅读卡与「第 N 章」角标立刻就是新位置，
+  // 先把镜像合并进内存书架并重绘：「第 N 章」角标立刻就是新位置，
   // 不必等 /api/books 往返 —— 旧实现这段窗口里显示的是上一次刷新的位置，
   // 用户会觉得「读了半天，进度没动」。随后的 loadShelf() 只做多设备校正。
   syncLocalProg(id);
@@ -671,13 +668,11 @@ async function finishLogout() {
   presetSeq++; // P2-10：作废在途的 GET /api/tags（否则前任的标签会写回快照并画进上传页）
   presetTags = []; presetTagsAt = 0; presetTagsInflight = null;
   els.grid.innerHTML = '';
-  // #146 P2-5：书架里**不随 grid 重建**的动态容器也要清 —— 继续阅读卡（含书名与进度）、
-  // 它的显隐、书库规模（「共 N 本 · X 万字」）、筛选结果条数、回收站列表（书名 + 时间）。
+  // #146 P2-5：书架里**不随 grid 重建**的动态容器也要清 —— 书库规模（「共 N 本 · X 万字」）、
+  // 筛选结果条数、回收站列表（书名 + 时间）。
   // doLogin 是「先 showView('shelf') 再 await loadShelf」：不清就会在登录后的整个往返窗口里把
-  // 前任的继续阅读书卡与书库规模摆给新登录者看（共享设备上的隐私残留），加载失败时更是长期停留
+  // 前任的书库规模摆给新登录者看（共享设备上的隐私残留），加载失败时更是长期停留
   //（这正是 L18「登出清痕迹」的缺口，offline.js 把同类残留直接定为隐私问题）。
-  els.continueCard.innerHTML = '';
-  els.continueWrap.classList.add('hidden');
   els.shelfCount.textContent = '';
   els.filterNote.textContent = '';
   els.trashList.innerHTML = '';
@@ -759,7 +754,7 @@ async function loadShelf(data) {
     // 写的，它永远不比内存里的 books 新。而所有写操作（星标/置顶/删除/标记读完/批量/编辑章节）
     // 之后都会调 loadShelf() —— 旧实现无条件用快照覆盖 books 并重绘，于是每次写操作都先把
     // 界面倒回「写之前」的样子，等网络回来再改回来：删除的书卡闪现、已读完角标先消失、
-    // 继续阅读位置后退……这类「点了又变回去」全部来自这一行。内存里已有数据时直接跳过，
+    // 书架排序位置后退……这类「点了又变回去」全部来自这一行。内存里已有数据时直接跳过，
     // 老代码里给星标单独打的补丁（safePatch 里同步写快照）也就不再是唯一防线。
     const snap = books.length ? null : local.getShelfCache();
     if (snap) {
@@ -879,21 +874,6 @@ function pruneSelected() {
 function renderShelf() {
   pruneSelected(); // L4：选择集随筛选对账（详见该函数注释）
   els.shelfCount.textContent = books.length ? `共 ${books.length} 本 · ${fmtWords(books.reduce((s, b) => s + (b.wordCount || 0), 0))}` : '';
-
-  // 继续阅读：有进度且**还没读完**的书，按云端最后阅读时间倒序取前 3（prog 镜像，电脑/手机一致）。
-  // 读完的书不再占「继续阅读」位——读完了就该从待读队列退出去（手动标记读完后同样退出）。
-  // #147 D：必须走 filteredBooks() 而不是全量 books —— 旧实现在搜索/标签/状态筛选生效时，
-  // 网格只剩 1 本，上面仍稳稳挂着 3 本与条件无关的书（筛「已读完」时挂着 3 本在读的），
-  // 两块内容互相矛盾。无条件筛选时 filteredBooks() 原样返回 books，行为与之前完全一致。
-  const reading = filteredBooks()
-    .filter((b) => b.prog && b.prog.updatedAt > 0 && readState(b) !== 'done')
-    .sort((a, b) => (b.prog.updatedAt || 0) - (a.prog.updatedAt || 0))
-    .slice(0, 3);
-  els.continueWrap.classList.toggle('hidden', !reading.length);
-  if (reading.length) {
-    els.continueCard.innerHTML = '';
-    for (const b of reading) els.continueCard.appendChild(makeCard(b));
-  }
 
   const list = sortedBooks(filteredBooks());
   els.filterNote.textContent = ui.q || ui.tag || ui.author || ui.finished || ui.readState || ui.star ? `筛选出 ${list.length} 本` : '';
@@ -1052,9 +1032,9 @@ function renderAuthorCloud() {
   }
 }
 
-/** 作品维度快捷筛：★星标 / 完结 / 连载中。
- * 收在工具行的「作品」details 弹层里，不再混进状态行——三行筛选的每行只留自己的维度。
- * 「全部」总重置（renderReadFilter）照旧把这三个维度一起清掉。 */
+/** 状态行第二组：★星标 / 完结 / 连载中。
+ *  与阅读状态同处「状态」行，不再收进工具行的下拉弹层；
+ *  「全部」总重置（renderReadFilter）仍把这三个维度一起清掉。 */
 function renderSpecialFilter() {
   const box = els.specialMenu;
   if (!box) return;
@@ -1067,9 +1047,6 @@ function renderSpecialFilter() {
     b.setAttribute('aria-pressed', on ? 'true' : 'false');
     return b;
   };
-  const close = () => {
-    if (els.specialFilter) els.specialFilter.open = false;
-  };
   // 星标是独立维度（一本「已读完」的书同样可以打星），不走互斥切换、自己管开关。
   // 计数为 0 也常驻显示——藏起来用户就不知道有这功能，也就永远不会去标星。
   const starBtn = mk(`★ 星标 ${readCounts().star}`, ui.star);
@@ -1078,7 +1055,6 @@ function renderSpecialFilter() {
   starBtn.addEventListener('click', () => {
     ui.star = !ui.star;
     ui.page = 1;
-    close();
     renderShelf();
   });
   box.appendChild(starBtn);
@@ -1088,20 +1064,15 @@ function renderSpecialFilter() {
     b.addEventListener('click', () => {
       ui.finished = ui.finished === val ? '' : val;
       ui.page = 1;
-      close();
       renderShelf();
     });
     box.appendChild(b);
   };
   stateBtn('完结', 'done');
   stateBtn('连载中', 'ongoing');
-  if (els.specialFilter) {
-    const active = (ui.star ? 1 : 0) + (ui.finished ? 1 : 0);
-    els.specialFilter.querySelector('summary').textContent = active ? `作品 · ${active}` : '作品';
-  }
 }
 
-/** 标签筛选行：只画标签 chips；星标 / 完结 / 连载中已移到 #specialFilter。
+/** 标签筛选行：只画标签 chips；星标 / 完结 / 连载中已并入状态行 #specialMenu。
  *  标签为空时整行隐藏（作者行同理），避免只留下一个「标签：」空标题。 */
 function renderTagCloud() {
   const cloud = els.tagCloud;

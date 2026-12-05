@@ -25,11 +25,9 @@ function bodyOf(src, head) {
 
 /* ---------------- P2-5：登出必须清掉「不随 grid 重建」的容器 ---------------- */
 
-test('#146 P2-5 finishLogout 必须清掉继续阅读卡/书库规模/筛选条数/回收站（共享设备隐私残留）', () => {
+test('#146 P2-5 finishLogout 必须清掉书库规模/筛选条数/回收站（共享设备隐私残留）', () => {
   const body = bodyOf(read('public/js/app.js'), 'async function finishLogout()');
   const musts = [
-    ["els.continueCard.innerHTML = ''", '继续阅读卡（书名 + 阅读进度）'],
-    ["els.continueWrap.classList.add('hidden')", '继续阅读区的显隐'],
     ["els.shelfCount.textContent = ''", '书库规模「共 N 本 · X 万字」'],
     ["els.filterNote.textContent = ''", '筛选结果条数'],
     ["els.trashList.innerHTML = ''", '回收站列表（书名 + 删除时间）'],
@@ -37,7 +35,7 @@ test('#146 P2-5 finishLogout 必须清掉继续阅读卡/书库规模/筛选条�
   ];
   for (const [lit, why] of musts) assert.ok(body.includes(lit), `finishLogout 未清理 ${why}`);
   // doLogin 是「先 showView('shelf') 再 await loadShelf」→ 清理必须都发生在切登录视图之前，
-  // 否则登录后的整个往返窗口里，新登录者看到的是前任的继续阅读书卡与书库规模。
+  // 否则登录后的整个往返窗口里，新登录者看到的是前任的书库规模与回收站内容。
   const loginAt = body.indexOf("showView('login');");
   assert.ok(loginAt > 0, 'finishLogout 未切登录视图');
   for (const [lit, why] of musts) assert.ok(body.indexOf(lit) < loginAt, `${why} 的清理必须在 showView('login') 之前`);

@@ -90,7 +90,9 @@ test('「全部」总重置：必须清掉 author，且判定条件里也要算�
   const body = bodyOf(app, 'renderReadFilter');
   assert.match(body, /!ui\.readState && !ui\.tag && !ui\.author && !ui\.finished && !ui\.star && !ui\.q/,
     '「全部」的选中判定漏了 author → 筛着作者时「全部」仍显示为选中态');
-  assert.match(body, /ui\.author = '';/, '「全部」没有清 author → 筛选取消不掉');
+  // 2026-12-06：总重置从 renderReadFilter 内联抽成 resetFilters()，供筛选空态的「清除全部筛选」复用。
+  // 断言跟到新函数，避免只改了一处、空态按钮却清不干净。
+  assert.match(bodyOf(app, 'resetFilters'), /ui\.author = '';/, '「全部」没有清 author → 筛选取消不掉');
 });
 
 test('作者失效时自动清除筛选（书删光/作者改名）—— 两条写路径共用同一处校正', () => {

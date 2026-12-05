@@ -229,7 +229,7 @@ function applyTrashDaysText() {
   const el = typeof document !== 'undefined' ? document.getElementById('trashDaysText') : null;
   if (el) el.textContent = String(trashDays);
 }
-let ui = { sort: 'recent', q: '', tag: '', author: '', finished: '', readState: '', star: false, page: 1, tagsMore: false };
+let ui = { sort: 'recent', q: '', tag: '', author: '', finished: '', readState: '', star: false, page: 1, tagsMore: false, authorsMore: false };
 
 export function init() {
   ['login', 'shelf', 'upload', 'trash'].forEach((v) => {
@@ -659,7 +659,7 @@ async function finishLogout() {
   colorCache.clear(); // 键是完整书名：共享设备上登出后仍驻留内存（2026-12-03 审计）
   // 筛选/搜索态一并重置：只清持久层的话，重登后书架仍按上一会话的筛选渲染 ——
   // 星标筛选残留会让新书架显示「没有匹配的书」，用户误以为书丢了（2026-10-01 审计实锤）
-  ui = { sort: 'recent', q: '', tag: '', author: '', finished: '', readState: '', star: false, page: 1, tagsMore: false };
+  ui = { sort: 'recent', q: '', tag: '', author: '', finished: '', readState: '', star: false, page: 1, tagsMore: false, authorsMore: false };
   els.searchInput.value = '';
   // 排序下拉框是**静态 DOM**，不在任何会被重建的容器里 —— 不同步复位的话，ui.sort 已回
   // 'recent' 而下拉框仍显示「字数」，此后任何筛选操作都按 recent 排、与显示永久矛盾
@@ -721,9 +721,9 @@ function handleAuth(e) {
 
 /* ---------- 书架 ---------- */
 // 8 色伪封面：白字压色块，20px 粗体（大字门槛 3.0）。
-// 第 7 色原为 #d0a43a（白字仅 2.32）→ #b68f33（3.01），色相不变、只压一档亮度；
-// 其余 7 色实测 3.12~4.55，均过线（.ui-tests/contrast-calc.mjs 可复算）。
-const PALETTE = ['#d97757', '#c2518c', '#7d66c9', '#4e8fd8', '#2f9e8f', '#4f9d4f', '#b68f33', '#8a7a5c'];
+// 2026-12-06：从高饱和糖果色收到低饱和书脊色，和整体黑白/纸张气质一致；
+// 8 档色相仍够区分同书同色，全部颜色对白字 ≥ 4.4（.ui-tests/contrast-calc.mjs 可复算）。
+const PALETTE = ['#a9604c', '#8f5570', '#6b648c', '#4c7185', '#4f7a6d', '#5f7c4c', '#8f7432', '#7c6b56'];
 const colorCache = new Map(); // 按书名缓存封面色，避免上千本书重复哈希
 function colorOf(title) {
   const hit = colorCache.get(title);
@@ -915,10 +915,20 @@ function renderGrid(list) {
       box.append(logo, strong, p, btn);
       grid.appendChild(box);
     } else {
+      // 筛选结果为空：不要只留一句「没有匹配的书」把人晾在死路上。
+      // 书还在，只是六个筛选维度叠加后没有交集；给一个明确的清除入口。
+      const box = document.createElement('div');
+      box.className = 'empty-state empty-filter';
+      const strong = document.createElement('strong');
+      strong.textContent = '没有匹配的书';
       const p = document.createElement('p');
-      p.className = 'empty muted';
-      p.textContent = '没有匹配的书';
-      grid.appendChild(p);
+      p.textContent = '试试清除筛选，或者换个关键词。';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = '清除全部筛选';
+      btn.addEventListener('click', resetFilters);
+      box.append(strong, p, btn);
+      grid.appendChild(box);
     }
   }
 }
@@ -926,9 +936,9 @@ function renderGrid(list) {
 /* 标签云默认显示条数：12 个标签在手机上要 4 行 124px（比「全部书籍」标题 + 首排卡片
    还高），而它是最低频的筛选器（搜过的词有搜索框、读没读有状态行）。
    折叠到 6 个 + 「更多 N ▾」：桌面收成 1 行、手机从 4 行降到 2 行，首屏省约 60px。
-   不给每个断点单独定条数——固定 6 个已能让两端都落到「比原来少一半行数」，
-   而按视口切换条数要在 resize 时重渲染（多一条需要维护的状态）。 */
-const TAG_CLOUD_MAX = 6;
+   不给每个断点单独定条数——固定 5 个已能让两端都落到「比原来少一半行数」，
+   320px 下也不至于让「更多」单独占一行；而按视口切换条数要在 resize 时重渲染（多一条需要维护的状态）。 */
+const TAG_CLOUD_MAX = 5;
 
 let tagCache = null; // 标签计数缓存：books 变化（loadShelf）时才重算，筛选/翻页不重复 O(n) 扫描
 function tagCounts() {
@@ -951,6 +961,22 @@ function readCounts() {
   return c;
 }
 
+/** 清除全部筛选（状态行「全部」与筛选空态共用）。
+ *  搜索、标签、作者、作品状态、阅读状态、星标六个维度一并归零，展开态也收起。 */
+function resetFilters() {
+  ui.readState = '';
+  ui.tag = '';
+  ui.author = '';
+  ui.finished = '';
+  ui.star = false;
+  ui.q = '';
+  ui.tagsMore = false;
+  ui.authorsMore = false;
+  els.searchInput.value = '';
+  ui.page = 1;
+  renderShelf();
+}
+
 /** 阅读状态筛选行：全部 / 未读 N / 在读 N / 已读完 N。
  * 「全部」是本页的总重置入口——它同时清掉 q / tag / author / finished / readState / star 六个维度
  * （标签云行里原来的「全部」已挪走，避免两处同名按钮语义打架）；
@@ -963,26 +989,18 @@ function renderReadFilter() {
   const mk = (label, on, act) => {
     const b = document.createElement('button');
     b.type = 'button';
+    b.className = 'chip';
     b.textContent = label;
     b.classList.toggle('on', !!on);
     b.setAttribute('aria-pressed', on ? 'true' : 'false');
     b.addEventListener('click', act);
     return b;
   };
-  box.appendChild(
-    mk('全部', !ui.readState && !ui.tag && !ui.author && !ui.finished && !ui.star && !ui.q, () => {
-      ui.readState = '';
-      ui.tag = '';
-      ui.author = '';
-      ui.finished = '';
-      ui.star = false;
-      ui.q = '';
-      ui.tagsMore = false; // 标签云一并收起（「全部」= 回到最初的浏览状态）
-      els.searchInput.value = ''; // 搜索框一并清空（「全部」= 六维总重置）
-      ui.page = 1;
-      renderShelf();
-    })
-  );
+  const all = mk('全部', !ui.readState && !ui.tag && !ui.author && !ui.finished && !ui.star && !ui.q, resetFilters);
+  // 「全部」不只是阅读状态：补上完整语义，避免用户以为它只重置「未读 / 在读 / 已读完」。
+  all.title = '清除全部筛选';
+  all.setAttribute('aria-label', '清除全部筛选');
+  box.appendChild(all);
   const one = (label, val, n) =>
     mk(`${label} ${n}`, ui.readState === val, () => {
       ui.readState = ui.readState === val ? '' : val;
@@ -995,16 +1013,18 @@ function renderReadFilter() {
 }
 
 /** 作者计数（2026-12-03）：给作者筛选行用，按本数降序。
- *  只取前 12 位；当前选中的作者若被挤到 12 名之外，补到队首 —— 否则「筛选中」的那个 chip
- *  从行里消失，用户既看不到自己在筛谁，也没有入口取消（与标签云同款策略）。
- *  作者更多时仍可通过搜索框或卡片菜单「只看该作者」直达。纯逻辑见 store.countAuthors。 */
+ *  这里不再硬截断到 12：行内默认只画 6 个（AUTHOR_CLOUD_MAX），其余交给「更多」展开。
+ *  若仍截到 12，作者超过 12 位时「更多」展开后仍有作者永远看不到。 */
 function authorCounts() {
-  return countAuthors(books, 12, ui.author);
+  return countAuthors(books, 0, ui.author);
 }
+
+const AUTHOR_CLOUD_MAX = 5;
 
 /** 作者筛选行：作者是比标签更上层的分类，独占一行放在阅读状态行与标签云之间。
  *  ★ 只有一个作者时整行不渲染 —— 筛选退化成「永远只有一种结果」，白占一行还挤掉了标签云。
- *  交互与标签一致：单选、再点取消、带本数；「全部」总重置（renderReadFilter）会一并清掉。 */
+ *  交互与标签一致：单选、再点取消、带本数；「全部」总重置（renderReadFilter）会一并清掉。
+ *  手机首屏高度有限：默认只画 AUTHOR_CLOUD_MAX 个，其余收进「更多 N ▾」。 */
 function renderAuthorCloud() {
   const box = els.authorCloud;
   if (!box) return;
@@ -1016,9 +1036,16 @@ function renderAuthorCloud() {
   const hide = list.length < 2 && !ui.author;
   if (els.authorRow) els.authorRow.classList.toggle('hidden', hide);
   if (hide) return;
-  for (const [name, n] of list) {
+  let shown = ui.authorsMore ? list.slice() : list.slice(0, AUTHOR_CLOUD_MAX);
+  // 选中的作者被折叠窗口挤出时补到队首，否则用户看不到是谁在筛、也点不到取消。
+  if (ui.author && !shown.some(([name]) => name === ui.author)) {
+    const picked = list.find(([name]) => name === ui.author);
+    if (picked) shown = [picked, ...shown];
+  }
+  for (const [name, n] of shown) {
     const b = document.createElement('button');
     b.type = 'button';
+    b.className = 'chip';
     b.textContent = `${name} ${n}`;
     b.classList.toggle('on', ui.author === name);
     b.title = ui.author === name ? '取消作者筛选' : `只看「${name}」的书`;
@@ -1029,6 +1056,20 @@ function renderAuthorCloud() {
       renderShelf();
     });
     box.appendChild(b);
+  }
+  const shownSet = new Set(shown.map(([name]) => name));
+  const rest = list.filter(([name]) => !shownSet.has(name)).length;
+  if (rest > 0 || ui.authorsMore) {
+    const more = document.createElement('button');
+    more.type = 'button';
+    more.className = 'chip tag-more';
+    more.textContent = ui.authorsMore ? '收起 ▴' : `更多 ${rest} ▾`;
+    more.setAttribute('aria-expanded', ui.authorsMore ? 'true' : 'false');
+    more.addEventListener('click', () => {
+      ui.authorsMore = !ui.authorsMore;
+      renderAuthorCloud();
+    });
+    box.appendChild(more);
   }
 }
 
@@ -1042,6 +1083,7 @@ function renderSpecialFilter() {
   const mk = (label, on) => {
     const b = document.createElement('button');
     b.type = 'button';
+    b.className = 'chip';
     b.textContent = label;
     b.classList.toggle('on', !!on);
     b.setAttribute('aria-pressed', on ? 'true' : 'false');
@@ -1083,6 +1125,7 @@ function renderTagCloud() {
   const mk = (label, on) => {
     const b = document.createElement('button');
     b.type = 'button';
+    b.className = 'chip';
     b.textContent = label;
     b.classList.toggle('on', !!on);
     b.setAttribute('aria-pressed', on ? 'true' : 'false');

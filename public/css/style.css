@@ -214,6 +214,9 @@ button.ghost:disabled, button.primary:disabled { opacity: .5; cursor: not-allowe
 .empty-state strong { font-size: var(--fz-lg); color: var(--fg); }
 .empty-state p { margin: 0 0 10px; font-size: var(--fz-sm); max-width: 34em; line-height: 1.7; }
 .empty-state button { border: 0; background: var(--accent); color: #fff; padding: 10px 22px; border-radius: var(--r-pill); font-size: var(--fz-md); cursor: pointer; font-weight: 500; }
+/* 筛选无结果：比「书库为空」轻一档，不要用一整张引导卡压住筛选行。 */
+.empty-state.empty-filter { padding: 30px 16px; background: var(--surface-2); border-style: dashed; }
+.empty-state.empty-filter p { margin-bottom: 4px; }
 .card {
   border: 0; background: var(--panel); border-radius: var(--r-md); padding: 12px;
   display: flex; flex-direction: column; align-items: stretch; text-align: left;
@@ -463,6 +466,20 @@ li.pv-add .pv-btn { width: 100%; text-align: center; color: var(--accent); borde
   word-break: break-word;
 }
 #readArt p { margin: 0 0 0.42em; text-align: justify; text-indent: 2em; }
+/* 正文字体：默认宋体/衬线；黑体档给手机长读一个更清晰的选择。 */
+#readArt.ff-sans {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+}
+/* 章末收束：不新增固定栏，只在正文底部给一个拇指够得到的出口。 */
+.ch-end { margin: 28px 0 8px; text-align: center; }
+.ch-end .ch-next {
+  min-height: 44px; padding: 0 18px;
+  border: 1px solid rgba(127,127,127,.28); border-radius: var(--r-pill);
+  background: transparent; color: inherit; font: inherit; font-size: .86em;
+  cursor: pointer; opacity: .75;
+}
+.ch-end .ch-next:hover { opacity: 1; border-color: var(--accent); color: var(--accent); }
+#readArt .ch-end .ch-end-note { margin: 0; text-indent: 0; text-align: center; opacity: .48; font-size: .78em; }
 
 /* ============ 章节头（章名 + 位置，随正文滚动） ============ */
 .ch-head { text-align: center; margin: 2px 0 20px; padding-bottom: 16px; border-bottom: 1px solid rgba(120,110,90,.18); }
@@ -585,6 +602,17 @@ li.pv-add .pv-btn { width: 100%; text-align: center; color: var(--accent); borde
 }
 .pp-theme.on { box-shadow: 0 0 0 2px var(--mark); }
 .pp-theme:not(.on):hover { opacity: .85; }
+/* 字体只保留两档：宋体 / 黑体。尺寸与背景色块行对齐，文字按钮更好点。 */
+.pp-fonts { flex: 1; display: flex; gap: 8px; }
+.pp-font {
+  min-width: 64px; min-height: 30px; padding: 0 12px;
+  border: 1px solid rgba(127,127,127,.3); border-radius: var(--r-sm);
+  background: transparent; color: inherit; font: inherit; font-size: var(--fz-sm); cursor: pointer;
+}
+.pp-font[data-ff="serif"] { font-family: Georgia, "Songti SC", "SimSun", serif; }
+.pp-font[data-ff="sans"] { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; }
+.pp-font.on { box-shadow: 0 0 0 2px var(--mark); }
+.pp-font:not(.on):hover { opacity: .85; }
 /* 阅读区顶部：让 Aa 可触区域更大 */
 .read-bar button[data-act="pref"] { font-weight: 700; letter-spacing: .5px; }
 
@@ -624,37 +652,36 @@ li.pv-add .pv-btn { width: 100%; text-align: center; color: var(--accent); borde
 @media (max-width: 899px) {
   .shelf-tools .search, .shelf-tools .sort { font-size: var(--fz-lg); }
   .filter-row .special-menu { padding-left: 0; border-left: 0; }
+  /* 筛选 chip 视觉仍轻薄，但手机触控热区从约 24px 提到 32px。 */
+  .readfilter .chip, .tagcloud .chip {
+    display: inline-flex; align-items: center;
+    min-height: 32px; padding-top: 6px; padding-bottom: 6px;
+  }
 }
-/* 阅读状态筛选行（全部 / 未读 N / 在读 N / 已读完 N）：与标签云同款 chips，
-   单独一行并带计数——书多了「还剩哪些没看」一眼可见 */
-.readfilter { display: flex; gap: 6px; flex-wrap: wrap; }
-.readfilter button {
+/* 阅读状态 / 作者 / 标签 / 作品状态共用同一枚 chip：
+   尺寸、边框、选中态只有一处定义，后续不会再出现「标签行改了、状态行没改」的漂移。 */
+.readfilter, .tagcloud { display: flex; gap: 6px; flex-wrap: wrap; }
+.chip {
   border: 1px solid var(--line); background: var(--panel); color: var(--muted);
   border-radius: var(--r-pill); padding: 4px 10px; font-size: var(--fz-xs); cursor: pointer;
   font-variant-numeric: tabular-nums;
 }
-.readfilter button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.chip.on { background: var(--accent); border-color: var(--accent); color: #fff; }
 /* 320px 极窄屏：4 个阅读状态 chip 的 6px 间距会多出约 2px，最后一个被迫换行。
-   只在这一档收成 4px，390+ 仍保留原来的呼吸感。 */
+   只在这一档收成 4px，390+ 仍保留原来的呼吸感；上下 padding 同时守住 6px 触控高度。 */
 @media (max-width: 360px) {
   .readfilter { gap: 4px; }
-  .readfilter button { padding: 4px 9px; }
+  .readfilter button { padding: 6px 9px; }
 }
 /* 星标筛选是独立维度（可与任一阅读状态叠加），用金色与其它 chip 区分开。
    注意：星标 chip 在状态行 #specialMenu（.tagcloud）里——选择器必须挂在 .tagcloud 下，
-   否则会被 .tagcloud button / .tagcloud button.on 覆盖成普通「灰字 / 主色调底」，
+   否则会被 .chip / .chip.on 覆盖成普通「灰字 / 主色调底」，
    金色语义整体丢失、且与「完结」选中态同色不可区分（曾踩此坑，有探针 audit-star-chip.mjs 守着）。 */
 /* 金色 chip 的文字与选中底都走 --mark-ink：#a97c1a 白底只有 3.76（11px 文字要 4.5），
    选中态 #e0b23c 配白字更是只有 1.9 —— 收进令牌的同时把两态一起压过线（5.37）。
    --mark 留给图形（★ / 金条），两者同色相、不同明度，语义不混。 */
 .tagcloud button.star-chip { color: var(--mark-ink); }
 .tagcloud button.star-chip.on { background: var(--mark-ink); border-color: var(--mark-ink); color: #fff; }
-.tagcloud { display: flex; gap: 6px; flex-wrap: wrap; }
-.tagcloud button {
-  border: 1px solid var(--line); background: var(--panel); color: var(--muted);
-  border-radius: var(--r-pill); padding: 4px 10px; font-size: var(--fz-xs); cursor: pointer;
-}
-.tagcloud button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
 /* 空筛选行不占高度：作者只有 1 位、库里没有标签时，整行由 JS 加 .hidden。 */
 .tagcloud:empty { display: none; }
 /* 「更多 N ▾」/「收起 ▴」：虚线边框 + 主色字，与实心 chip 区分开 ——

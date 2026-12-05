@@ -13,6 +13,11 @@ const THEMES = [
   { key: 'green', name: '护眼绿', bg: '#dcecdd', fg: '#223324' },
   { key: 'night', name: '夜间', bg: '#16181c', fg: '#b8bec6' },
 ];
+const DEFAULT_THEME_COLOR = '#20242c'; // 与 index.html 的 meta name="theme-color" 初始值一致
+const FONT_OPTIONS = [
+  { key: 'serif', name: '宋体' },
+  { key: 'sans', name: '黑体' },
+];
 
 const TOC_PAGE = 50; // 目录分页（移动抽屉 / 桌面侧栏各自独立）
 let tocQuery = ''; // 移动抽屉搜索词；空串＝正常分页目录
@@ -39,7 +44,7 @@ const CACHE_MAX = 40; // 内存章缓存条数上限（LRU，防千章书无限�
 const CACHE_MAX_CHARS = 4 * 1024 * 1024; // 总字符上限（P3-15）：40 章 × 单章 2 MB 的条数上限 = 80 MB 常驻
 
 function defaultPref() {
-  return { fs: 18, lh: 1.95, theme: 'paper' };
+  return { fs: 18, lh: 1.95, theme: 'paper', ff: 'serif' };
 }
 
 /* ---------- DOM ---------- */
@@ -112,11 +117,17 @@ export function bindReader(root, navCb, openedCb = null) {
     ppLh: root.querySelector('#ppLh'),
     ppFsRange: root.querySelector('#ppFsRange'),
     ppLhRange: root.querySelector('#ppLhRange'),
+    ppFonts: root.querySelector('#ppFonts'),
     ppThemes: root.querySelector('#ppThemes'),
   };
   onNav = navCb;
   onOpened = typeof openedCb === 'function' ? openedCb : null;
   root.addEventListener('click', (e) => {
+    const ff = e.target.closest('[data-ff]');
+    if (ff) {
+      setFontFamily(ff.dataset.ff);
+      return;
+    }
     const th = e.target.closest('[data-th]');
     if (th) {
       setTheme(th.dataset.th);
@@ -268,6 +279,7 @@ export function closeReader() {
   if (els.sideOpenTitle) els.sideOpenTitle.textContent = '目';
   els.root.dataset.book = '';
   state.toc = { draw: TOC_PAGE, side: TOC_PAGE };
+  setThemeColor(DEFAULT_THEME_COLOR); // 离开阅读页：把浏览器/PWA 顶栏恢复成站点深色
 }
 
 export async function openBook(id) {
@@ -440,6 +452,7 @@ async function renderChapter(idx, restoreRatio) {
   // 进度却记的是新章」，既错位又会把云端进度写坏。
   if (state.book !== book || state.cur !== idx || state.renderSeq !== renderToken) return;
   const docFrag = renderParas(text, els.art, makeChHead(idx));
+  docFrag.appendChild(makeChEnd(idx));
   els.art.replaceChildren(docFrag);
   state.renderPending = false;
   // 翻章淡入：消除内容瞬间替换的生硬感（重排触发重播动画；系统减动效时 CSS 侧自动关闭）
@@ -691,6 +704,28 @@ function makeChHead(idx) {
   return head;
 }
 
+/** 章末收束：给滚到正文底部的读者一个不挪拇指就能继续的出口。
+ *  末章不生成按钮（生成也没有下一章可跳），只留一句「本章完」。 */
+function makeChEnd(idx) {
+  const wrap = document.createElement('div');
+  wrap.className = 'ch-end';
+  const atLast = idx >= state.chapters.length - 1;
+  if (atLast) {
+    const p = document.createElement('p');
+    p.className = 'ch-end-note';
+    p.textContent = '本章完 · 已是最后一章';
+    wrap.appendChild(p);
+    return wrap;
+  }
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'ch-next';
+  btn.dataset.act = 'next';
+  btn.textContent = '本章完 · 下一章 →';
+  wrap.appendChild(btn);
+  return wrap;
+}
+
 function renderParas(text, target, head) {
   const frag = document.createDocumentFragment();
   if (head) frag.appendChild(head);
@@ -857,9 +892,48 @@ function expandSide() {
   requestAnimationFrame(() => scrollSideCur());
 }
 
-/* ---------- 字号 / 行距 / 背景 ---------- */
+/* ---------- 字号 / 行距 / 字体 / 背景 ---------- */
 let appliedTheme = null; // 主题未变时跳过重建偏好面板
 let typographyAnchor = null; // 滑杆拖动期间锁定的章内比例（见 bindRangeAnchor）
+
+/** 浏览器/PWA 顶栏颜色跟随阅读主题；离开阅读页时由 closeReader 恢复站点默认。 */
+function setThemeColor(color) {
+  if (typeof document === 'undefined') return;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', color);
+}
+
+function fontKey() {
+  return state.pref.ff === 'sans' ? 'sans' : 'serif';
+}
+
+/** 只同步两块字体按钮的选中态，不重建 DOM —— 拖字号滑杆时每帧都会走 applyPref，
+ *  重建按钮会打断焦点，也会让 :focus-visible 闪烁。 */
+function syncFontChoices() {
+  if (!els.ppFonts) return;
+  const cur = fontKey();
+  for (const b of els.ppFonts.querySelectorAll('[data-ff]')) {
+    const on = b.dataset.ff === cur;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+}
+
+function renderFontChoices() {
+  if (!els.ppFonts) return;
+  els.ppFonts.innerHTML = '';
+  for (const f of FONT_OPTIONS) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'pp-font' + (fontKey() === f.key ? ' on' : '');
+    b.dataset.ff = f.key;
+    b.textContent = f.name;
+    b.title = `正文使用${f.name}`;
+    b.setAttribute('aria-pressed', fontKey() === f.key ? 'true' : 'false');
+    els.ppFonts.appendChild(b);
+  }
+}
+
 function applyPref() {
   const root = els.root;
   const th = THEMES.find((t) => t.key === state.pref.theme) || THEMES[0];
@@ -871,8 +945,11 @@ function applyPref() {
   // 移动端 backdrop-filter 在 transform 动画中可能丢采样被合成成白条，
   // 可读性必须不依赖 blur——97% 近实色兜底，blur 只做质感增强
   root.style.setProperty('--read-chrome', th.bg + 'F7');
+  setThemeColor(th.bg);
   els.art.style.fontSize = state.pref.fs + 'px';
   els.art.style.lineHeight = String(state.pref.lh);
+  els.art.classList.toggle('ff-sans', fontKey() === 'sans');
+  syncFontChoices();
   if (els.ppFsRange) els.ppFsRange.value = String(state.pref.fs);
   if (els.ppLhRange) els.ppLhRange.value = String(state.pref.lh);
   // 数字标签必须在**每次** applyPref 时更新（2026-12-03 审计）：旧实现只在主题变化时
@@ -944,10 +1021,21 @@ function setTheme(key) {
   showTip('背景：' + (THEMES.find((t) => t.key === key) || {}).name, 900);
 }
 
-/* 阅读设置面板：重建背景色块（字号/行距数字由 applyPref 无条件同步，见该函数注释） */
+/** 正文字体：只保留宋体/黑体两档，不扩成字体商店。 */
+function setFontFamily(key) {
+  if (!FONT_OPTIONS.some((f) => f.key === key)) return;
+  if (fontKey() === key) return;
+  state.pref.ff = key;
+  savePref();
+  applyPref();
+  showTip('字体：' + (FONT_OPTIONS.find((f) => f.key === key) || {}).name, 900);
+}
+
+/* 阅读设置面板：重建背景色块与字体按钮（字号/行距数字由 applyPref 无条件同步，见该函数注释） */
 function renderPrefPanel() {
   if (!els.ppFs || !els.ppLh || !els.ppThemes) return;
   const cur = state.pref.theme;
+  renderFontChoices();
   els.ppThemes.innerHTML = '';
   for (const t of THEMES) {
     const b = document.createElement('button');
@@ -1062,6 +1150,9 @@ export function resetPref() {
   state.pref = defaultPref();
   appliedTheme = null; // 强制下一次 applyPref 重建面板色块
   if (els.art) applyPref();
+  // 登出路径 closeReader 已先恢复站点深色；resetPref 的 applyPref 又会把它刷成默认
+  // 羊皮纸色。阅读器已关闭时必须再恢复一次，否则登录页/PWA 顶栏会停在浅色。
+  if (!state.book) setThemeColor(DEFAULT_THEME_COLOR);
 }
 
 /* ---------- 进度 ---------- */

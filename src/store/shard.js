@@ -23,6 +23,15 @@ function newId() {
   return 'n_' + Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
 }
 
+/** 回收站条目的删除版本。deletedAt 是毫秒时间戳：同一毫秒内「恢复→再软删」时
+ *  两次 Date.now() 可能相同，只比 deletedAt 会把第二次删除误判成同一个版本。
+ *  token 与时间戳分开存，旧条目没有 token 时按 undefined 比较，兼容历史数据。 */
+function newTrashToken() {
+  const b = new Uint8Array(6);
+  crypto.getRandomValues(b);
+  return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+}
+
 const safeStr = (v, max = 200) => String(v == null ? '' : v).replace(/[\u0000-\u001f<>"']/g, '').slice(0, max).trim();
 
 /** 字数统计（去所有空白后计数）—— 实现单点在 shared-text.js 的 countWords，与前端 cleaner 同一份。
@@ -834,4 +843,4 @@ async function loadIdxShard(store, n) {
  * root 首次落盘没有「写前状态」→ 不写 root bak（自愈链有「由分片重建」兜底）。 */
 
 /* 供其他模块 / router.js 使用（集中导出，避免改动声明行） */
-export { IDX_SHARD_CAP, isSafeId, newId, safeStr, looksRoot, readIndex, probeIdxRoot, shardCapExceeded, readTrash, inTrash, parseTrash, updateTrash, readIndexRaw, indexHas, indexHasRoot, indexHasStrict, shardRefOf, markTrashBlocked, makeHandle, isIdxConflict, loadIdxShard };
+export { IDX_SHARD_CAP, isSafeId, newId, newTrashToken, safeStr, looksRoot, readIndex, probeIdxRoot, shardCapExceeded, readTrash, inTrash, parseTrash, updateTrash, readIndexRaw, indexHas, indexHasRoot, indexHasStrict, shardRefOf, markTrashBlocked, makeHandle, isIdxConflict, loadIdxShard };

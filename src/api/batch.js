@@ -9,7 +9,7 @@ import { TAG_MAX, BATCH_BOOKS_MAX } from '../../public/js/shared-const.js';
 import { readJsonBody, json, getWithEtag, tryParseJson, mutateMeta } from '../core/base.js';
 import { KEY_IDX } from '../core/const.js';
 import { openIndex } from '../store/open.js';
-import { isSafeId, safeStr, looksRoot, updateTrash, markTrashBlocked, readIndex, probeIdxRoot, IDX_SHARD_CAP, isIdxConflict } from '../store/shard.js';
+import { isSafeId, safeStr, looksRoot, updateTrash, markTrashBlocked, readIndex, probeIdxRoot, IDX_SHARD_CAP, isIdxConflict, newTrashToken } from '../store/shard.js';
 import { PRIVATE_CC, idxFingerprint, etagOf, ifNoneMatch, notModified, memoGet, memoSet, l2Get, l2Put } from './idx-cache.js';
 
 /* ---------------- 批量操作 / 标签治理（分片预算核账后裁剪，客户端按 deferred/remaining 续调） ---------------- */
@@ -260,13 +260,13 @@ async function batchSoftDelete(store, idx, targets) {
       if (ei >= 0) {
         // 批量目标全部来自在架书 → 条目已存在只可能是「恢复×批量删」竞态（书刚被恢复流程
         // 写回索引）→ 刷新 deletedAt 让恢复流程的摘条目作废，同 apiSoftDelete 的判据（F1）。
-        t.books[ei] = { ...t.books[ei], deletedAt: Date.now() };
+        t.books[ei] = { ...t.books[ei], deletedAt: Date.now(), trashToken: newTrashToken() };
         n++;
         continue;
       }
       const entry = entries.get(id);
       if (entry) {
-        t.books.push({ ...entry, deletedAt: Date.now() });
+        t.books.push({ ...entry, deletedAt: Date.now(), trashToken: newTrashToken() });
         n++;
       }
     }

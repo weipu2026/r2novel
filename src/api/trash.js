@@ -12,7 +12,7 @@ import { readBook } from '../store/book.js';
 import { indexEntryFromMeta } from '../store/entry.js';
 import { sweepTrashSafe, purgeOnce } from '../store/gc.js';
 import { openIndex } from '../store/open.js';
-import { updateTrash, readTrash, parseTrash, markTrashBlocked, indexHasRoot } from '../store/shard.js';
+import { updateTrash, readTrash, parseTrash, markTrashBlocked, indexHasRoot, newTrashToken } from '../store/shard.js';
 
 /* ---------------- 回收站 API ---------------- */
 
@@ -44,10 +44,10 @@ async function apiSoftDelete(store, id) {
       // 记录摘掉，书既不在架也不在回收站。
       if (!b) return { dirty: false };
       // 在架书只可能是 ready；未上架草稿才看 meta.status（b 为真时 meta 根本没读）。
-      t.books[i] = { ...t.books[i], deletedAt: Date.now(), status: 'ready' };
+      t.books[i] = { ...t.books[i], deletedAt: Date.now(), trashToken: newTrashToken(), status: 'ready' };
       return {};
     }
-    t.books.push({ ...(b || indexEntryFromMeta(meta)), deletedAt: Date.now(), status: b ? 'ready' : meta.status });
+    t.books.push({ ...(b || indexEntryFromMeta(meta)), deletedAt: Date.now(), trashToken: newTrashToken(), status: b ? 'ready' : meta.status });
     return {};
   });
   // 只在架书才需要从索引摘除（半成品书本就不在索引，摘除无效果，跳过分片写）
@@ -129,7 +129,7 @@ async function apiRestore(store, id) {
   // append: id 来自回收站 ⇒ 索引里必定没有它（软删先摘索引后写 trash）→ 不必全量加载，只读 root + 末片；
   // 原实现（single 缺书 → 全量加载）在 1 万本/40 片下是 1+K 个子请求，逼近 50 硬顶（P2-5）。
   const idx = await openIndex(store, { single: id, append: true });
-  const { purge, deletedAt, blocked: _blocked, ...rest } = entry;
+  const { purge, deletedAt, trashToken: _trashToken, blocked: _blocked, ...rest } = entry;
   idx.upsert(id, { ...rest }); // 已在架（重复恢复）则原位覆盖，语义与 v1 的去重 push 一致
   try {
     await idx.save({ bak: true });
@@ -154,6 +154,8 @@ async function apiRestore(store, id) {
       // 我读快照之后它又被并发软删了一次（deletedAt 变了）→ 这次「摘除」不该生效：
       // 否则会把别人刚写回的条目吃掉，书既不在架也不在回收站（2026-09-17 复查 F1）。
       if (t.books[i].deletedAt !== entry.deletedAt) return { dirty: false, out: { raced: true, redo: true } };
+      // 同一毫秒内「恢复→再软删」时 deletedAt 可能相同；token 是删除版本的第二判据。
+      if (t.books[i].trashToken !== entry.trashToken) return { dirty: false, out: { raced: true, redo: true } };
       // #144 P1-2 + #145 P1-1：purgeOnce 的占用（purging / purge:left / purgeCursor）**保留
       // deletedAt 不变**，只比 deletedAt 的重放会穿透 —— 恢复这边刚把书 upsert 回索引，并发
       // purge 那边正在删它的正文（本批 ≤30 章已删）。#144 的判据只认 purge.length，对 ≤30 章

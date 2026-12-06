@@ -215,7 +215,9 @@ test('R3-c 摘除写前并发恢复+再软删 → 409「已被再次删除」且
   const cookie = await login(store);
   const { id } = await makeReadyBook(store, cookie, '竞态再软删', 2);
   await softDel(store, cookie, id);
-  const deletedAt0 = JSON.parse(store._map.get(KEY.TRASH)).books[0].deletedAt;
+  const old = JSON.parse(store._map.get(KEY.TRASH)).books[0];
+  const deletedAt0 = old.deletedAt;
+  const token0 = old.trashToken;
 
   const unhook = hookRestoreStrip(store, id, async () => {
     assert.equal((await restore(store, cookie, id)).status, 200, '内层恢复成功');
@@ -232,7 +234,10 @@ test('R3-c 摘除写前并发恢复+再软删 → 409「已被再次删除」且
   const idx = await readIdxBooks(store);
   assert.ok(!idx.some((b) => b.id === id), '索引回滚：书不在架（最后一次索引写是再软删的 remove）');
   const t = JSON.parse(store._map.get(KEY.TRASH)).books;
-  assert.ok(t.some((b) => b.id === id && b.deletedAt !== deletedAt0), '回收站条目必须保留（并发再软删写回的那份）');
+  assert.ok(
+    t.some((b) => b.id === id && (b.deletedAt !== deletedAt0 || b.trashToken !== token0)),
+    '回收站条目必须保留（并发再软删写回的那份；同一毫秒由 trashToken 区分版本）'
+  );
 });
 
 test('R4-a publish 的 trash 复检 409 → status 副档同步 ready（否则目录能开、每章 409）', async () => {
@@ -348,6 +353,7 @@ test('B-R3 apiRestore：vanished/redo 分流 + readBook 判据 + 两条文案', 
   const body = src.slice(r, src.indexOf('\nasync function', r + 10));
   assert.match(body, /if \(i < 0\) return \{ dirty: false, out: \{ raced: true, vanished: true \} \};/, '条目消失要报 vanished（旧代码回 {dirty:false} 无 out → raced 不触发）');
   assert.match(body, /if \(t\.books\[i\]\.deletedAt !== entry\.deletedAt\) return \{ dirty: false, out: \{ raced: true, redo: true \} \};/, 'deletedAt 变更要报 redo');
+  assert.match(body, /t\.books\[i\]\.trashToken !== entry\.trashToken/, '同一毫秒再软删必须由 trashToken 兜住版本变更');
   assert.match(body, /if \(marked\.vanished\) rollback = !\(await readBook\(store, id\)\);/, '本体分流：purge 删光才回滚，并发恢复成功要放行');
   assert.match(body, /该书已被再次删除，恢复已中止/, 'redo 文案');
   assert.match(body, /该书正在被彻底删除，恢复已中止/, 'vanished+回滚文案');

@@ -2,7 +2,7 @@
 
 > 本文档是**随仓库走的显性契约**：无论谁（另一台电脑的你、未来的你、AI 辅助）改这份代码，
 > 先读这一页。核心原则：**这里列的守卫与约束是历次实测踩坑换来的，改动时只许搬移、不许重写。**
-> 最后更新：2026-12-04（手机阅读器 P0–P2 + P1–P3 审计修复：History 返回栈 / 目录搜索 / 字号锚定 / 四控件底栏 / 章内进度线 / 离线状态可删；replace 回滚 / 发布快照 / 进度 OCC / root 滞后兜底）。
+> 最后更新：2026-12-06（桌面书架三段式卡 / 左下角星标纯标记 / 桌面四标签回归；手机端保持横向列表）。
 
 ## 1. 全站地图
 
@@ -39,7 +39,7 @@ public/
   css/style.css (1,264) 设计令牌化完毕（--accent 等），断点两套：移动 / ≥900px 桌面
 scripts/dev-server.mjs  本地 :8088，自动读 .dev.vars；R2NOVEL_DATA=<不含斜杠的相对名> 换数据目录
 scripts/verify-deploy.mjs 部署后核验：拉生产静态文件与仓库哈希比对（CI 最后一步自动跑）
-test/                   720 项单测（62 文件；index-shards.test.mjs = 分片专项；mobile-reader.test.mjs = 手机阅读器 P0–P2；ui-polish-2026-12-06.test.mjs = UI 收口；ui-filter-responsive.test.mjs = 筛选响应式；_dom-stub.mjs = 前端 UI 模块的零依赖 DOM 桩）；.ui-tests/（gitignored）多套 Playwright 回归
+test/                   725 项单测（64 文件；index-shards.test.mjs = 分片专项；mobile-reader.test.mjs = 手机阅读器 P0–P2；ui-polish-2026-12-06.test.mjs = UI 收口；ui-filter-responsive.test.mjs = 筛选响应式；ui-card-2026-12-06.test.mjs = 桌面卡四标签/左下星标；trash-backup.test.mjs = 索引备份清理；_dom-stub.mjs = 前端 UI 模块的零依赖 DOM 桩）；.ui-tests/（gitignored）多套 Playwright 回归
 数据布局（R2）: meta/idx/{root,s<N>}.json(+.bak) 书架索引 v2 分片 + meta/<id>.json + meta/sec/st/<id> + text/<id>/<key>.txt
                 + raw/<id>.txt + progress/<id>.json + meta/trash.json + meta/index.json(v1 冻结快照)
 ```
@@ -328,7 +328,7 @@ npm run check          # 门禁一次跑完五段，任一有问题即 CHECK_FAI
 #      必须完全相同（任一端漏实现一个原语，症状是测试静默失真、零覆盖）
 #   ⑤ SW SHELL 双向比对（SHELL_OK）：public/ 全部静态资源必须在 SHELL 预缓存清单里
 #      （SW MISSING），SHELL 条目必须真实存在（SW UNKNOWN）——手写清单漂移在此被拦
-npm test               # 720 项单测（含 index-shards 分片专项、mobile-reader 手机阅读器、cleaner 清洗（含水印可读性判据）、editor-ui 章节编辑器 DOM 桩回归、ui-polish UI 收口、ui-filter-responsive 筛选响应式）
+npm test               # 725 项单测（含 index-shards 分片专项、mobile-reader 手机阅读器、cleaner 清洗（含水印可读性判据）、editor-ui 章节编辑器 DOM 桩回归、ui-polish UI 收口、ui-filter-responsive 筛选响应式、ui-card-2026-12-06 桌面卡四标签/左下星标、trash-backup 索引备份清理）
 # UI 回归（每套独立数据目录、串行跑）：一条命令 `.ui-tests/run-full-regression.sh`
 #   （启服 + 冒烟 + 21 套 UI 同一进程树；⚠️ 沙箱守卫会拦「一次删 >50 文件」，`data-*` 上千文件必撞
 #    → 需 CODEBUDDY_SAFE_DELETE_ENABLED=0。该变量写在脚本**内部 export 无效**（守卫在工具层看

@@ -81,12 +81,21 @@ test('星标 / 完结 / 连载中与阅读状态同组，标签行只负责标�
 test('筛选行的标签列固定对齐，作者/标签空行用 hidden 收起', () => {
   const row = css.match(/\.filter-row \{([\s\S]*?)\}/);
   assert.ok(row, '缺少 .filter-row');
-  assert.match(row[1], /grid-template-columns:\s*3em minmax\(0, 1fr\)/, '标签列没有固定宽度');
-  assert.match(row[1], /column-gap:\s*10px/, '标签与 chip 的间距不对');
-  assert.match(css, /\.filter-label::after \{ content: "："; \}/, '标签后的冒号缺失');
+  assert.match(row[1], /grid-template-columns:\s*40px minmax\(0, 1fr\)/, '标签列没有固定宽度');
+  assert.match(row[1], /column-gap:\s*8px/, '标签与 chip 的间距不对');
+  assert.match(css, /\.filter-label::before \{[^}]*background: var\(--accent\)/, '标签缺少主色竖线');
+  assert.match(css, /\.filter-label \{[^}]*font-weight: 600/, '标签字重不够，层级不明显');
+  assert.doesNotMatch(css, /\.filter-label::after \{ content: "："; \}/, '标签不应再退回冒号样式');
   assert.match(css, /\.filter-row \.readfilter, \.filter-row \.tagcloud \{ margin: 0; \}/, '行内残留旧 margin');
   const author = bodyOf(appCode, 'renderAuthorCloud');
   assert.match(author, /els\.authorRow\.classList\.toggle\('hidden', hide\)/, '作者为空时整行没有隐藏');
+});
+
+test('三行筛选的胶囊统一字号，桌面不再单独放大作者/标签', () => {
+  const chip = css.match(/^\.chip \{([\s\S]*?)\}/m);
+  assert.ok(chip, '缺少 .chip');
+  assert.match(chip[1], /font-size: var\(--fz-sm\)/, 'chip 字号没有统一到 13px');
+  assert.doesNotMatch(css, /\.tagcloud button \{ font-size: var\(--fz-sm\); padding: 5px 12px; \}/, '桌面端仍有单独放大作者/标签的旧规则');
 });
 
 test('正文标题与书架书名都限制两行', () => {

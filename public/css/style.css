@@ -635,36 +635,46 @@ li.pv-add .pv-btn { width: 100%; text-align: center; color: var(--accent); borde
    标签文字下面。星标/完结/连载中并入状态行，与阅读状态同组；工具行只留搜索/排序。
    三行收进一块浅底面板：行与行之间用发丝线分开，标签列不再裸飘在页面背景上。 */
 .filter-panel {
-  margin: 10px 0 4px; padding: 0 14px;
+  margin: 8px 0 3px; padding: 0 12px;
   background: var(--surface-2); border: 1px solid var(--line);
-  border-radius: var(--r-lg);
+  border-radius: var(--r-md);
 }
 .filter-row {
-  display: grid; grid-template-columns: 3em minmax(0, 1fr);
-  column-gap: 10px; align-items: start; margin: 0; padding: 9px 0;
+  display: grid; grid-template-columns: 40px minmax(0, 1fr);
+  column-gap: 8px; align-items: start; margin: 0; padding: 5px 0;
 }
 .filter-row:not(.hidden) + .filter-row:not(.hidden) { border-top: 1px solid var(--line-soft); }
-.filter-label { color: var(--muted); font-size: var(--fz-xs); line-height: 24px; }
-.filter-label::after { content: "："; }
-.filter-main { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px; min-width: 0; }
+/* 三个小标题是筛选区的层级锚点：深色、半粗、短竖线，和胶囊文字拉开层级。
+   固定列宽让三行 chip 左缘对齐；去掉冒号，避免标题看起来像说明文字。 */
+.filter-label {
+  display: inline-flex; align-items: center; gap: 6px;
+  color: var(--fg); font-size: var(--fz-xs); font-weight: 600;
+  line-height: 26px; letter-spacing: .04em; white-space: nowrap;
+}
+.filter-label::before {
+  content: ""; flex: none; width: 2px; height: 12px;
+  border-radius: 2px; background: var(--accent); opacity: .8;
+}
+.filter-main { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 5px; min-width: 0; }
 .filter-row .readfilter, .filter-row .tagcloud { margin: 0; }
 /* 状态行第二组：与阅读状态同组，但用一条细分隔线区分「作品状态」。
    手机上如果换行，分隔线会悬在新行开头，故在 ≤899 收起（见下方媒体查询）。 */
 .filter-row .special-menu {
-  padding-left: 10px; border-left: 1px solid var(--line);
+  padding-left: 8px; border-left: 1px solid var(--line);
 }
 /* iOS Safari 对 <16px 的输入框/下拉会自动放大页面；书架是手机主入口，
    触屏宽度统一用 16px（桌面端保留原来的紧凑字号）。
    同一断点收起状态行中的竖分隔线：换行时它会悬在新行开头。 */
 @media (max-width: 899px) {
-  .filter-panel { margin: 8px 0 2px; padding: 0 10px; border-radius: var(--r-md); }
-  .filter-row { grid-template-columns: 2.8em minmax(0, 1fr); column-gap: 8px; padding: 7px 0; }
+  .filter-panel { margin: 7px 0 2px; padding: 0 10px; border-radius: var(--r-md); }
+  .filter-row { grid-template-columns: 36px minmax(0, 1fr); column-gap: 7px; padding: 4px 0; }
+  .filter-label { line-height: 32px; }
   .shelf-tools .search, .shelf-tools .sort { font-size: var(--fz-lg); }
   .filter-row .special-menu { padding-left: 0; border-left: 0; }
-  /* 筛选 chip 视觉仍轻薄，但手机触控热区从约 24px 提到 32px。 */
+  /* 筛选 chip 视觉仍轻薄，手机触控热区保持 32px。 */
   .readfilter .chip, .tagcloud .chip {
     display: inline-flex; align-items: center;
-    min-height: 32px; padding-top: 6px; padding-bottom: 6px;
+    min-height: 32px; padding-top: 4px; padding-bottom: 4px;
   }
   /* 作者/标签在手机上改成单行横向滚动：名字一长就会把「更多」单独顶到
      第二行（截图里尤其明显），两行 chip 比一行滚动更碎。横向滚动保留
@@ -675,7 +685,7 @@ li.pv-add .pv-btn { width: 100%; text-align: center; color: var(--accent); borde
     overscroll-behavior-x: contain;
     scrollbar-width: none;
     -webkit-overflow-scrolling: touch;
-    padding: 3px 18px 3px 0;
+    padding: 0 18px 0 0;
     -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 10px), transparent 100%);
     mask-image: linear-gradient(to right, #000 calc(100% - 10px), transparent 100%);
   }
@@ -696,11 +706,12 @@ li.pv-add .pv-btn { width: 100%; text-align: center; color: var(--accent); borde
 /* 阅读状态 / 作者 / 标签 / 作品状态共用同一枚 chip：
    尺寸、边框、选中态只有一处定义，后续不会再出现「标签行改了、状态行没改」的漂移。
    未选中态在浅底面板上走透明底，避免一排白胶囊压过正文。 */
-.readfilter, .tagcloud { display: flex; gap: 6px; flex-wrap: wrap; }
+.readfilter, .tagcloud { display: flex; gap: 5px; flex-wrap: wrap; }
 .chip {
   flex: none; white-space: nowrap;
   border: 1px solid var(--line); background: transparent; color: var(--muted);
-  border-radius: var(--r-pill); padding: 4px 10px; font-size: var(--fz-xs); cursor: pointer;
+  border-radius: var(--r-pill); padding: 4px 9px; font-size: var(--fz-sm); cursor: pointer;
+  line-height: 1.3;
   font-variant-numeric: tabular-nums;
   transition: background var(--t-fast), border-color var(--t-fast), color var(--t-fast);
 }
@@ -711,7 +722,7 @@ li.pv-add .pv-btn { width: 100%; text-align: center; color: var(--accent); borde
    只在这一档收成 4px，390+ 仍保留原来的呼吸感；上下 padding 同时守住 6px 触控高度。 */
 @media (max-width: 360px) {
   .readfilter { gap: 4px; }
-  .readfilter button { padding: 6px 9px; }
+  .readfilter button { padding: 4px 9px; }
   /* 320px 下 4 个阅读状态 + 3 个作品状态会落成三行，比横向滑一行的代价更大。
      这一档把状态行也收成单行滚动；作者/标签行同款右向提示。 */
   .filter-main {
@@ -720,7 +731,7 @@ li.pv-add .pv-btn { width: 100%; text-align: center; color: var(--accent); borde
     overscroll-behavior-x: contain;
     scrollbar-width: none;
     -webkit-overflow-scrolling: touch;
-    margin-right: 20px; padding: 3px 12px 3px 0;
+    margin-right: 20px; padding: 0 12px 0 0;
     -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 10px), transparent 100%);
     mask-image: linear-gradient(to right, #000 calc(100% - 10px), transparent 100%);
   }
@@ -778,6 +789,7 @@ li.pv-add .pv-btn { width: 100%; text-align: center; color: var(--accent); borde
   text-shadow: 0 0 1.5px #fff, 0 0 1.5px #fff, 0 1px 2px rgba(0,0,0,.22);
 }
 @media (min-width: 481px) {
+  /* 481–899 的旧卡：★ 在右上；≥900 的三段式另在文件末尾固定到左下。 */
   .card .card-star { right: 8px; top: 8px; }
   /* 角标本身在 right:8 / top:8 且高 21px → 有角标时 ★ 下移到角标正下方，避免叠字。
      角标现在挂在 .card-meta-row 里（手机 2 行布局所需），相邻选择器不再成立，
@@ -811,12 +823,19 @@ button.loadmore { display: block; margin: 14px auto 4px; padding: 8px 26px; font
    手机端是「书名 / 元信息+进度」两行布局的第二行。 */
 .card-meta-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .card-meta-row small { min-width: 0; }
+/* 桌面三段式最多渲染 4 个标签；手机/平板旧卡仍只显示前 2 个，
+   避免标签把「章 · 字数」挤出这一行。 */
+@media (max-width: 899px) {
+  .card-tags .card-tag:nth-child(n+3) { display: none; }
+}
 .card .prog-badge {
   position: absolute; top: 8px; right: 8px; background: rgba(20,22,26,.78); color: #f4e9dc;
   border-radius: var(--r-pill); font-size: var(--fz-2xs); padding: 2px 8px; font-variant-numeric: tabular-nums;
   pointer-events: none; z-index: var(--z-card);
 }
 .card .prog-badge.done { background: var(--accent); color: #fff; font-weight: 600; }
+/* 桌面三段式底部没有进度时显示「未读」；手机端保持原有干净两行。 */
+.card .prog-empty { display: none; }
 /* 角标长/短两套文案（见 app.js progBadgeText 的 compact 参数）：
    默认（桌面）显长「读到 1234/1988 章」，手机端显短「1234/1988」，省约 48px。
    这是「元信息四项不删减」的一半前提，另一半是手机端整行降到 11px（见下方移动端块）：
@@ -1010,7 +1029,6 @@ button.loadmore { display: block; margin: 14px auto 4px; padding: 8px 26px; font
   .shelf-tools { margin: 14px 0 6px; }
   .shelf-tools .search { font-size: var(--fz-md); padding: 12px 14px; }
   .shelf-tools .sort { font-size: var(--fz-md); padding: 12px 10px; }
-  .tagcloud button { font-size: var(--fz-sm); padding: 5px 12px; }
 
   /* 回收站行舒展 */
   .trash-item { padding: 12px 14px; border-radius: var(--r-lg); }
@@ -1241,8 +1259,6 @@ button.danger:hover { background: var(--danger-weak); }
   .top { padding: calc(10px + env(safe-area-inset-top)) 12px 8px; }
   .top-actions { gap: 6px; }
   .brand-name { font-size: var(--fz-lg); }
-  /* 三行筛选在手机上压缩标签列；星标/完结/连载中并入状态行（分隔线已在 ≤899 收起）。 */
-  .filter-row { grid-template-columns: 2.8em minmax(0, 1fr); column-gap: 8px; }
   .top-actions button { padding: 6px 8px; font-size: var(--fz-xs); }
   .top-actions button.primary { padding: 6px 8px; font-size: var(--fz-xs); }
 
@@ -1339,4 +1355,71 @@ button.danger:hover { background: var(--danger-weak); }
 :focus-visible {
   outline: var(--focus-ring) !important;
   outline-offset: var(--focus-offset);
+}
+
+/* ============ 桌面书架卡：三段式试用版 ============
+   只影响 ≥900px；手机端继续用现有的横向列表，不改 DOM/视觉。
+   结构：左封面（首字母色卡） | 右上书名 + 标签/章数字数 | 底部进度 + 星标 + ⋯。
+   旧桌面卡的色块在左上、右侧空着，标题被挤到下一行；这里把横向空白利用起来，
+   卡高通常还会比旧版低一截。 */
+@media (min-width: 900px) {
+  /* 右栏需要至少约 140px，故最小卡宽从 190 提到 220；1280 仍是 5 列，1024 收 4 列。 */
+  .grid { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 16px; }
+  .card {
+    display: grid; grid-template-columns: 44px minmax(0, 1fr);
+    column-gap: 10px; align-items: start;
+    padding: 14px 14px 44px;
+  }
+  /* 底部状态行与上方的书目区分开；发丝线只做结构提示，不把卡片切成两块。 */
+  .card::after {
+    content: ""; position: absolute; left: 14px; right: 14px; bottom: 38px;
+    border-top: 1px solid var(--line-soft); pointer-events: none;
+  }
+  .card-block {
+    grid-column: 1; grid-row: 1;
+    width: 44px; height: 58px; border-radius: var(--r-md);
+  }
+  .card-info {
+    grid-column: 2; grid-row: 1;
+    margin-top: 0; min-width: 0; gap: 4px;
+  }
+  .card-meta-row { display: block; min-width: 0; }
+  .card-meta-row small {
+    display: block; white-space: normal; overflow: visible; text-overflow: clip;
+    line-height: 1.4;
+  }
+  .card-meta-row .card-tags {
+    display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .card-meta-row .card-stats {
+    display: block; margin-top: 2px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .card-meta-row .card-sep { display: none; }
+  /* 进度从右上角移到卡片底部：未读完保持轻文字，读完才用实心强调色。 */
+  .card .prog-badge {
+    left: 14px; right: auto; top: auto; bottom: 13px;
+    padding: 0; background: none; color: var(--muted); font-size: var(--fz-xs);
+  }
+  .card .prog-badge.done {
+    bottom: 8px; padding: 3px 9px; background: var(--accent); color: #fff;
+    border-radius: var(--r-pill); font-size: var(--fz-2xs); font-weight: 600;
+  }
+  .card .prog-empty {
+    display: inline; position: absolute; left: 14px; bottom: 13px;
+    color: var(--muted); font-size: var(--fz-xs);
+  }
+  /* 星标＝纯标记，只出现在有星标的书上，放在左下角状态行最前面。
+     不预留星位：未星标的书进度仍从 14px 起；有星标时进度右移 20px，避免与 ★ 重叠。
+     星标本体 pointer-events:none，加/取消星标仍走卡片 ⋯ 菜单，不会伪装成按钮。 */
+  .grid .card .card-star {
+    top: auto; right: auto; left: 14px; bottom: 12px;
+    font-size: 15px;
+  }
+  .grid .card.has-star .prog-badge,
+  .grid .card.has-star .prog-empty { left: 34px; }
+  .card .card-more { right: 8px; bottom: 6px; }
+  /* 批量选择模式没有进度/星标/⋯，不需要为底部状态行留空，也不要横线。 */
+  .card.picking { padding-bottom: 14px; }
+  .card.picking::after { display: none; }
 }

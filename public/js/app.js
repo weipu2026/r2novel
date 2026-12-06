@@ -1320,6 +1320,7 @@ function makeCard(b) {
   c.className =
     'card' +
     (b.pinned ? ' pinned' : '') +
+    (b.star ? ' has-star' : '') +
     (readState(b) === 'done' ? ' read-done' : '') +
     (batchMode ? ' picking' : '') +
     (selected.has(b.id) ? ' picked' : '');
@@ -1336,13 +1337,40 @@ function makeCard(b) {
   const metaRow = document.createElement('span');
   metaRow.className = 'card-meta-row';
   const m = document.createElement('small');
-  const tags = (b.tags || []).slice(0, 2).join(' · ');
+  // 桌面三段式最多展示 4 个短标签；手机列表仍只留前 2 个（CSS 隐藏第 3/4 个），
+  // 否则手机上标签会把章数字数挤掉。每个标签单独成 span，手机才能按数量裁切。
+  const tagList = (b.tags || []).slice(0, 4);
+  const hasTags = tagList.length > 0;
   // 「完结」标记从卡面撤掉后，元信息行在桌面最紧只有 143px（882px 视口），余量刚好归零；
   // 故把「3.2 万字」省成「3.2 万」再回收约 11px——「万」本身已表量级，不歧义。
   // 一万以下仍保留「845 字」（纯数字看不懂）。fmtWords 是 store.js 的共享函数，
   // 书架总计 / 上传统计 / 章节编辑器等处照旧，这里只做卡片局部精简。
   const wc = fmtWords(b.wordCount).replace(/ 万字$/, ' 万');
-  m.textContent = [tags, `${b.chapterCount || 0} 章`, wc].filter(Boolean).join(' · ');
+  const stats = [`${b.chapterCount || 0} 章`, wc].filter(Boolean).join(' · ');
+  // 手机端 tags / stats 仍内联成一行；桌面端由 CSS 拆成两行，标签单行省略、章数字数恒完整。
+  // 分隔符也放在 DOM 里，避免只改 CSS 时手机端丢掉「 · 」。
+  if (hasTags) {
+    const tagSpan = document.createElement('span');
+    tagSpan.className = 'card-tags';
+    tagList.forEach((tag, i) => {
+      const item = document.createElement('span');
+      item.className = 'card-tag';
+      // 分隔符放在标签内部：手机隐藏第 3/4 个标签时，分隔符会一起隐藏，不会留下孤立的「·」。
+      item.textContent = (i > 0 ? ' · ' : '') + tag;
+      tagSpan.appendChild(item);
+    });
+    m.appendChild(tagSpan);
+  }
+  if (hasTags && stats) {
+    const sep = document.createElement('span');
+    sep.className = 'card-sep';
+    sep.textContent = ' · ';
+    m.appendChild(sep);
+  }
+  const statSpan = document.createElement('span');
+  statSpan.className = 'card-stats';
+  statSpan.textContent = stats;
+  m.appendChild(statSpan);
   metaRow.appendChild(m);
   info.appendChild(t);
   info.appendChild(metaRow);
@@ -1381,10 +1409,17 @@ function makeCard(b) {
         p.append(full, short);
       }
       metaRow.appendChild(p);
-      // 桌面端用「有没有角标」决定 ★ 落点（有角标就下移一行）。
+      // <900 的旧卡用「有没有角标」决定 ★ 落点（有角标就下移一行）；
+      // ≥900 的三段式则由 CSS 把 ★ 固定到左下，不参与这条旧规则。
       // 原先是 `.prog-badge + .card-star` 相邻选择器：角标一挪进 .card-meta-row 就失效，
       // 且相邻关系是静默的（插个元素就错位）。改成显式类，谁也不用再数兄弟顺序。
       c.classList.add('has-badge');
+    } else {
+      // 桌面三段式需要底部行有稳定内容；手机端继续让未读卡保持干净（该节点默认 display:none）。
+      const empty = document.createElement('span');
+      empty.className = 'prog-empty';
+      empty.textContent = '未读';
+      c.appendChild(empty);
     }
     // 星标＝金色 ★ 浮层（绝对定位，不进文档流）。原「★ 星标」胶囊与「完结」同行时，
     // 标记行会把卡片撑高 26px（桌面一排高低不齐、手机单卡多占 24px），浮层则完全不影响卡高。

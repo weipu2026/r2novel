@@ -6,12 +6,48 @@
  */
 
 import { TRASH_DAYS } from '../../public/js/shared-const.js';
-import { getWithEtag } from '../core/base.js';
-import { PURGE_BATCH, KEY, ORPHAN_BATCH } from '../core/const.js';
+import { getWithEtag, putIf } from '../core/base.js';
+import { PURGE_BATCH, KEY, KEY_IDX, ORPHAN_BATCH } from '../core/const.js';
 import { readBook } from './book.js';
 import { parseTrash, updateTrash, readTrash, indexHasStrict } from './shard.js';
 
 /* ---------------- 回收站惰性清理 / 彻底删除（分批，尊重 50 子请求预算） ---------------- */
+
+/**
+ * 清掉索引备份里已彻底删除的书摘要。
+ *
+ * 软删的 `idx.save({bak:true})` 会把「删前书架」快照进 root/shard 的 `.bak`；
+ * 若之后没有新的书架写入，已删书的标题/作者/标签会一直留在备份里。正文和 meta 已经删了，
+ * 但备份仍是可读 JSON，不能把它当成“没有残留”。这里只做尽力而为的 CAS 清摘要：
+ * - 先改分片 bak，再改 root bak；分片 CAS 失败就整体放弃，避免留下半套备份；
+ * - 任何读取/解析/CAS 失败都静默返回，不阻断回收站清理；下一次写入会自然轮换备份。
+ * 备份 root 与分片的一致性优先级：分片成功、root 失败时，root 仍指向一个无该书的分片，
+ * 恢复时 reconcileIdx 会把死指针摘掉；反过来则会留下摘要，故顺序不能倒。
+ */
+async function scrubIndexBackup(store, id) {
+  const rootBak = await getWithEtag(store, KEY_IDX.rootBak).catch(() => null);
+  if (!rootBak?.text) return;
+  let root;
+  try { root = JSON.parse(rootBak.text); } catch { return; }
+  if (!root || typeof root !== 'object' || !root.map || !(id in root.map)) return;
+  const shardNo = root.map[id];
+  if (!Number.isInteger(shardNo) || shardNo < 0) return;
+  const shardKey = KEY_IDX.shardBak(shardNo);
+  const shardBak = await getWithEtag(store, shardKey).catch(() => null);
+  if (shardBak?.text) {
+    let shard;
+    try { shard = JSON.parse(shardBak.text); } catch { return; }
+    if (!shard || !Array.isArray(shard.books)) return;
+    const books = shard.books.filter((b) => b?.id !== id);
+    if (books.length !== shard.books.length) {
+      const wrote = await putIf(store, shardKey, JSON.stringify({ ...shard, books }), shardBak.etag);
+      if (!wrote?.ok) return;
+    }
+  }
+  const map = { ...root.map };
+  delete map[id];
+  await putIf(store, KEY_IDX.rootBak, JSON.stringify({ ...root, map }), rootBak.etag);
+}
 
 
 /**
@@ -150,6 +186,9 @@ async function purgeOnce(store, id, maxDel = PURGE_BATCH) {
   } else {
     done = true;
     await Promise.all([store.delete(KEY.raw(id)), store.delete(KEY.book(id)), store.delete(KEY.progress(id)), store.delete(KEY.st(id))]);
+    // 索引 .bak 是软删时的“删前快照”，不是正文；彻底删除后清掉其中的书目摘要，避免
+    // 标题/作者/标签在备份里长期残留。尽力而为，失败不阻断已经完成的正文删除。
+    await scrubIndexBackup(store, id).catch(() => {});
     await updateTrash(store, (t) => {
       const i = t.books.findIndex((b) => b.id === id);
       if (i < 0) return { dirty: false };

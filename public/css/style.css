@@ -829,6 +829,8 @@ button.loadmore { display: block; margin: 14px auto 4px; padding: 8px 26px; font
    手机端是「书名 / 元信息+进度」两行布局的第二行。 */
 .card-meta-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .card-meta-row small { min-width: 0; }
+/* 统计 + 进度在桌面端共用一个 nowrap 容器；手机上拆掉盒子，保持原有元信息行排版。 */
+.card-stats-line { display: contents; }
 /* 桌面三段式最多渲染 4 个标签；手机/平板旧卡仍只显示前 2 个，
    避免标签把「章 · 字数」挤出这一行。 */
 @media (max-width: 899px) {
@@ -842,12 +844,8 @@ button.loadmore { display: block; margin: 14px auto 4px; padding: 8px 26px; font
 .card .prog-badge.done { background: var(--accent); color: #fff; font-weight: 600; }
 /* 桌面三段式底部没有进度时显示「未读」；手机端保持原有干净两行。 */
 .card .prog-empty { display: none; }
-/* 角标长/短两套文案（见 app.js progBadgeText 的 compact 参数）：
-   默认（桌面）显长「读到 1234/1988 章」，手机端显短「1234/1988」，省约 48px。
-   这是「元信息四项不删减」的一半前提，另一半是手机端整行降到 11px（见下方移动端块）：
-   只缩短文案仍差 9px，末尾「452 万」会被省略号吃掉。
-   只在两套文案确实不同时才会打这两个类（✓ 已读完 / 在读 不打类，恒可见）。 */
-.card .prog-badge .pb-compact { display: none; }
+/* 进度角标统一用紧凑文案「1234/1988」（见 app.js progBadgeText）：
+   桌面与手机都用这一种形态，短文案把空间留给「N 章 · X 万」，避免章数/字数一大就被挤到下一行。 */
 /* 已读完：书脊色点灰化 + 书名转次要色。
    刻意不用整卡 opacity —— 那会把书名和角标一起压糊，反而更难扫；
    只弱化「色点」与书名色，让读完的卡片在列表里一眼退到背景层。 */
@@ -1299,12 +1297,17 @@ button.danger:hover { background: var(--danger-weak); }
      需要 277px，末尾「452 万」会被省略号吃掉；降一档后需要 254px，留 14px 余量。
      角标同步降到 11px 是为了同一行字号统一（混排 12/11 会显脏），不是为了省宽度。 */
   .card-meta-row small { font-size: var(--fz-2xs); }
+  /* 统计已从 <small> 移到 .card-stats-line（手机端 display:contents）：
+     字号/颜色/省略号必须补回来，否则统计会回到 12px 并变成正文色。 */
+  .card-stats-line .card-stats {
+    display: block; min-width: 0; color: var(--muted);
+    font-size: var(--fz-2xs); line-height: normal;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
   .card .prog-badge {
     position: static; flex: 0 0 auto; margin-left: auto;
     background: none; color: var(--muted); font-size: var(--fz-2xs);
   }
-  .card .prog-badge .pb-full { display: none; }     /* 手机显紧凑形态 */
-  .card .prog-badge .pb-compact { display: inline; }
   /* 已读完：手机列表里改实心印章。原设计只是把文字染成主题色，太弱，书一多根本扫不出来。 */
   .card .prog-badge.done {
     padding: 2px 10px; background: var(--accent); color: #fff;
@@ -1396,8 +1399,15 @@ button.danger:hover { background: var(--danger-weak); }
     display: block; flex: 0 0 100%; width: 100%;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
-  .card-meta-row .card-stats {
-    display: block; flex: 0 1 auto; min-width: 0; margin-top: 2px;
+  /* 统计 + 进度必须同排：外层 flex-wrap 负责把标签分到上一行，
+     这个容器内部禁止换行，长章数/字数只会让统计省略，不会把进度顶下去。 */
+  .card-stats-line {
+    display: flex; flex-wrap: nowrap; align-items: center;
+    flex: 0 0 100%; min-width: 0; margin-top: 2px;
+  }
+  .card-stats-line .card-stats {
+    display: block; flex: 0 1 auto; min-width: 0; margin: 0;
+    color: var(--muted); font-size: var(--fz-xs); line-height: normal;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
   .card-meta-row .card-sep { display: none; }

@@ -123,15 +123,12 @@ test('style.css：关键规则必须真的在文件里且注释不会吞掉它',
   );
 });
 
-test('style.css × app.js：角标「长/短双文案」的显隐规则必须配套', () => {
+test('style.css × app.js：进度角标使用统一的紧凑文案', () => {
   const css = stripComments(fs.readFileSync(CSS, 'utf8')).code;
   const js = fs.readFileSync(path.join(ROOT, 'public', 'js', 'app.js'), 'utf8');
-  // 无角标（默认＝桌面）显长、手机显短；两个类缺一不可
-  assert.match(css, /\.card \.prog-badge \.pb-compact\s*\{\s*display:\s*none;?\s*\}/, '缺少 pb-compact 的默认隐藏规则');
-  assert.match(css, /\.pb-full\s*\{\s*display:\s*none;?\s*\}/, '缺少手机上隐藏 pb-full 的规则');
-  assert.match(css, /\.pb-compact\s*\{\s*display:\s*inline;?\s*\}/, '缺少手机上显示 pb-compact 的规则');
-  // JS 必须真的产出这两个类名（改名只改一边会静默退化成「角标空白」）
-  assert.match(js, /className\s*=\s*'pb-full'/, 'app.js 未生成 .pb-full');
-  assert.match(js, /className\s*=\s*'pb-compact'/, 'app.js 未生成 .pb-compact');
-  assert.match(js, /progBadgeText\(b,\s*true\)/, 'app.js 未取用紧凑文案');
+  // 桌面与手机统一「1234/1988」，不再需要 pb-full / pb-compact 双节点显隐。
+  assert.doesNotMatch(css, /pb-full|pb-compact/, 'CSS 不应再保留长短双文案规则');
+  assert.doesNotMatch(js, /pb-full|pb-compact/, 'app.js 不应再生成长短双文案节点');
+  assert.match(js, /function progBadgeText\(b\)/, '进度文案函数应不再接收 compact 分支');
+  assert.match(js, /return `\$\{first\}\/\$\{cc\}`;/, '进度文案应直接输出「x/y」');
 });

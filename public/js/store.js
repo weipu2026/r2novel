@@ -542,6 +542,14 @@ export function fmtWords(n) {
   return n >= 10000 ? (n / 10000).toFixed(n >= 100000 ? 0 : 1) + ' 万字' : n + ' 字';
 }
 
+/** 书架卡的章数：一万章以上压缩成「1.2 万章」，避免和阅读进度挤在同一行。
+ *  不足一万仍保留精确章数；与 fmtWords 的量级口径一致。 */
+export function fmtChapters(n) {
+  const count = Math.max(0, Number(n) || 0);
+  if (count < 10000) return count + ' 章';
+  return (count / 10000).toFixed(count >= 100000 ? 0 : 1).replace(/\.0$/, '') + ' 万章';
+}
+
 /**
  * 并发拉取一本书全部章节正文（导出/整本离线共用）。
  * 返回 { meta, texts, missing }；texts[i] 与 meta.chapters[i] 对应。

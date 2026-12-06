@@ -12,6 +12,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { fmtChapters } from '../public/js/store.js';
 import { installDom } from './_dom-stub.mjs';
 
 installDom();
@@ -38,14 +39,15 @@ function makeCardFactory() {
   const readState = (b) => (b.done ? 'done' : b.reading ? 'reading' : 'unread');
   const colorOf = () => '#7a4b3a';
   const fmtWords = () => '12 万字';
-  const progBadgeText = (b, compact) => {
+  const fmtChapters = () => '3 章';
+  const progBadgeText = (b) => {
     if (b.done) return '✓ 已读完';
-    if (b.reading) return compact ? '2/3' : '读到 2/3 章';
+    if (b.reading) return '2/3';
     return '';
   };
   return new Function(
     'document', 'batchMode', 'selected', 'readState', 'colorOf', 'fmtWords',
-    'progBadgeText', 'openRead', 'openSheet', 'warmReader', 'togglePick',
+    'fmtChapters', 'progBadgeText', 'openRead', 'openSheet', 'warmReader', 'togglePick',
     extractFn(APP, 'makeCard') + '\nreturn makeCard;'
   )(
     globalThis.document,
@@ -54,6 +56,7 @@ function makeCardFactory() {
     readState,
     colorOf,
     fmtWords,
+    fmtChapters,
     progBadgeText,
     () => {},
     () => {},
@@ -69,6 +72,23 @@ const book = (over) => ({
   chapterCount: 3,
   wordCount: 120000,
   ...over,
+});
+
+test('章数格式化：不足一万保留精确值，上万压缩成万字', () => {
+  assert.equal(fmtChapters(0), '0 章');
+  assert.equal(fmtChapters(9999), '9999 章');
+  assert.equal(fmtChapters(10000), '1 万章');
+  assert.equal(fmtChapters(12345), '1.2 万章');
+  assert.equal(fmtChapters(123456), '12 万章');
+});
+
+test('进度角标统一为紧凑的「2/3」，不再渲染长短双文案', () => {
+  const makeCard = makeCardFactory();
+  const c = makeCard(book({ reading: true }));
+
+  assert.equal(c.querySelector('.prog-badge').textContent, '2/3');
+  assert.equal(c.querySelector('.pb-full'), null, '不应再渲染桌面长文案节点');
+  assert.equal(c.querySelector('.pb-compact'), null, '不应再渲染移动端短文案节点');
 });
 
 test('桌面卡最多渲染 4 个标签，手机只展示前 2 个', () => {
@@ -112,7 +132,6 @@ test('星标书才渲染 ★，已读完卡同时保留 done 进度', () => {
 
 test('桌面卡：书名两行居中、星标右上、进度并入统计行、⋯ 在色块下', () => {
   assert.match(APP, /card-title-text/, '书名需要内层节点承受两行截断');
-  assert.match(APP, /metaRow\.appendChild\(empty\)/, '未读占位也要进入统计行容器');
   assert.match(
     CSS,
     /\.card-info em \{\s*display: flex; align-items: center; min-height: 2\.6em;/,
@@ -126,6 +145,7 @@ test('桌面卡：书名两行居中、星标右上、进度并入统计行、�
   assert.match(CSS, /max-height: 2\.6em/, '书名内层必须硬性限制两行');
   assert.match(CSS, /font-size: var\(--fz-3xs\)/, '已读完胶囊应使用更小字号');
   assert.match(APP, /fitCardTitles/, '应实测书名行数，而不是按字数猜');
+  assert.match(APP, /statsLine\.appendChild\(empty\)/, '未读占位也要进入统计/进度行');
   assert.match(
     CSS,
     /\.card-meta-row \{\s*display: flex; flex-wrap: wrap; align-items: center;/,
@@ -133,8 +153,13 @@ test('桌面卡：书名两行居中、星标右上、进度并入统计行、�
   );
   assert.match(
     CSS,
+    /\.card-stats-line \{\s*display: flex; flex-wrap: nowrap; align-items: center;/,
+    '桌面端统计与进度必须共用一条禁止换行的 flex 行'
+  );
+  assert.match(
+    CSS,
     /\.card-meta-row small \{ display: contents; \}/,
-    '桌面端应把 tags / stats / 进度摊到同一 flex 行'
+    '桌面端应把 tags / sep 摊到同一 flex 行'
   );
   assert.match(
     CSS,

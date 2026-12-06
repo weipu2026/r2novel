@@ -1,5 +1,5 @@
 /* app.js — 登录 / 书架（分类·批量·标签·诊断）/ 回收站 / 阅读入口；上传域见 upload/ */
-import { api, local, fmtWords, patchLocalBook, mergeLocalBook, dropLocalBook, restoreLocalBook, ApiError, mergeProg, countAuthors, countTags, pruneSelection } from './store.js';
+import { api, local, fmtWords, fmtChapters, patchLocalBook, mergeLocalBook, dropLocalBook, restoreLocalBook, ApiError, mergeProg, countAuthors, countTags, pruneSelection } from './store.js';
 import { BATCH_BOOKS_MAX, TRASH_DAYS, READ_DONE_RATIO, TAG_MAX } from './shared-const.js';
 import { offline } from './offline.js';
 import { bindBusy, bindToast, busy, busyDone, toast } from './ui.js';
@@ -1338,7 +1338,7 @@ function readState(b) {
   return ch >= cc && (p.ratio || 0) >= READ_DONE_RATIO ? 'done' : 'reading';
 }
 
-function progBadgeText(b, compact) {
+function progBadgeText(b) {
   const st = readState(b);
   if (st === 'unread') return '';
   if (st === 'done') return '✓ 已读完';
@@ -1347,10 +1347,10 @@ function progBadgeText(b, compact) {
   const first = Math.min(b.prog.ch || 0, cc);
   // 章号为 0/负（脏数据，或只标了「在读」还没真正翻过章）时不编造「读到 1/N 章」
   if (first <= 0) return '在读';
-  // compact：手机端用的紧凑形态（「1234/1988」），比长文案省约 48px。
-  // 它是「元信息四项不删减」的一半前提，另一半是手机端整行降到 11px（见 style.css）——
-  // 只做这一半仍会差 9px，末尾「452 万」会被省略号吃掉。
-  return compact ? `${first}/${cc}` : `读到 ${first}/${cc} 章`;
+  // 桌面与手机统一用「1234/1988」：与「章数·字数」同排时，长文案「读到 1234/1988 章」
+  // 会多占约 48px，章数/字数一大就被 flex-wrap 挤到下一行。
+  // 卡片右上/统计行的上下文已经表明这是阅读进度，不需要「读到」「章」重复解释。
+  return `${first}/${cc}`;
 }
 
 function makeCard(b) {
@@ -1388,10 +1388,11 @@ function makeCard(b) {
   const hasTags = tagList.length > 0;
   // 「完结」标记从卡面撤掉后，元信息行在桌面最紧只有 143px（882px 视口），余量刚好归零；
   // 故把「3.2 万字」省成「3.2 万」再回收约 11px——「万」本身已表量级，不歧义。
+  // 章数上万也压成「1.2 万章」；一万以下仍保留精确章数。
   // 一万以下仍保留「845 字」（纯数字看不懂）。fmtWords 是 store.js 的共享函数，
   // 书架总计 / 上传统计 / 章节编辑器等处照旧，这里只做卡片局部精简。
   const wc = fmtWords(b.wordCount).replace(/ 万字$/, ' 万');
-  const stats = [`${b.chapterCount || 0} 章`, wc].filter(Boolean).join(' · ');
+  const stats = [fmtChapters(b.chapterCount), wc].filter(Boolean).join(' · ');
   // 手机端 tags / stats 仍内联成一行；桌面端由 CSS 拆成两行，标签单行省略、章数字数恒完整。
   // 分隔符也放在 DOM 里，避免只改 CSS 时手机端丢掉「 · 」。
   if (hasTags) {
@@ -1415,8 +1416,14 @@ function makeCard(b) {
   const statSpan = document.createElement('span');
   statSpan.className = 'card-stats';
   statSpan.textContent = stats;
-  m.appendChild(statSpan);
-  metaRow.appendChild(m);
+  // 统计与进度共用一条 nowrap 行：章数/字数再长，也只让统计文字省略，
+  // 进度不会被 flex-wrap 推到下一行。手机上这个容器是 display:contents，
+  // 统计/进度仍按原布局参与 .card-meta-row，不改变移动端列表。
+  const statsLine = document.createElement('span');
+  statsLine.className = 'card-stats-line';
+  statsLine.appendChild(statSpan);
+  if (hasTags) metaRow.appendChild(m);
+  metaRow.appendChild(statsLine);
   info.appendChild(t);
   info.appendChild(metaRow);
   // 卡面不再放「完结」标记：它固定占 34px + 4px 间距 = 元信息行宽的 27%，
@@ -1437,23 +1444,8 @@ function makeCard(b) {
     if (badge) {
       const p = document.createElement('span');
       p.className = 'prog-badge' + (readState(b) === 'done' ? ' done' : '');
-      // 长/短两套文案都渲染出来，由 CSS 按屏宽显隐（手机显短、桌面显长）。
-      // 不用 JS 判屏宽：窗口尺寸变化时无需重渲染，也不会出现「文案滞后于断点」。
-      // 两者相同时（✓ 已读完 / 在读）只放一份纯文本、不打类 ——
-      // 打了类就会在手机上被 .pb-full{display:none} 连唯一那份一起隐藏掉。
-      const compact = progBadgeText(b, true);
-      if (compact === badge) {
-        p.textContent = badge;
-      } else {
-        const full = document.createElement('span');
-        full.className = 'pb-full';
-        full.textContent = badge;
-        const short = document.createElement('span');
-        short.className = 'pb-compact';
-        short.textContent = compact;
-        p.append(full, short);
-      }
-      metaRow.appendChild(p);
+      p.textContent = badge;
+      statsLine.appendChild(p);
       // <900 的旧卡用「有没有角标」决定 ★ 落点（有角标就下移一行）；
       // ≥900 的三段式由 CSS 把 ★ 固定到右上角，不参与这条旧规则。
       // 原先是 `.prog-badge + .card-star` 相邻选择器：角标一挪进 .card-meta-row 就失效，
@@ -1464,7 +1456,7 @@ function makeCard(b) {
       const empty = document.createElement('span');
       empty.className = 'prog-empty';
       empty.textContent = '未读';
-      metaRow.appendChild(empty);
+      statsLine.appendChild(empty);
     }
     // 星标＝金色 ★ 浮层（绝对定位，不进文档流）。原「★ 星标」胶囊与「完结」同行时，
     // 标记行会把卡片撑高 26px（桌面一排高低不齐、手机单卡多占 24px），浮层则完全不影响卡高。

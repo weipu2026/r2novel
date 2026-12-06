@@ -42,6 +42,7 @@ html { color-scheme: only light; } /* only light：比 light 更强的声明，�
   /* 字号阶梯：从此不再出现 10.5/12.5/13.5/14.5/15.5/17.5 这类半像素散值。
      （阅读区字号 --fs 由 reader.js 动态写入，与这套 UI 阶梯互不干涉） */
   --fz-2xs: 11px;  /* 角标 */
+  --fz-3xs: 10px;  /* 极小：已读完胶囊 */
   --fz-xs: 12px;   /* 次要信息：元信息行、计数、hint */
   --fz-sm: 13px;   /* 小字：按钮、标签 chips */
   --fz-base: 14px; /* 基准：正文 UI、按钮 */
@@ -229,7 +230,12 @@ button.ghost:disabled, button.primary:disabled { opacity: .5; cursor: not-allowe
 .card-info { margin-top: 8px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .card-info em {
   font-style: normal; font-weight: 600; font-size: var(--fz-md); overflow: hidden;
-  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; /* 书名最多两行，多余截断 */
+  display: block; min-width: 0;
+}
+/* 书名内层负责两行截断：外层在桌面端做两行高度的垂直居中，互不打架。 */
+.card-info em .card-title-text {
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  overflow: hidden; white-space: normal; width: 100%; max-height: 2.6em;
 }
 .card-info small { color: var(--muted); font-size: var(--fz-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
@@ -789,7 +795,7 @@ li.pv-add .pv-btn { width: 100%; text-align: center; color: var(--accent); borde
   text-shadow: 0 0 1.5px #fff, 0 0 1.5px #fff, 0 1px 2px rgba(0,0,0,.22);
 }
 @media (min-width: 481px) {
-  /* 481–899 的旧卡：★ 在右上；≥900 的三段式另在文件末尾固定到左下。 */
+  /* 481–899 的旧卡：★ 在右上；≥900 的三段式另在文件末尾固定到右上角。 */
   .card .card-star { right: 8px; top: 8px; }
   /* 角标本身在 right:8 / top:8 且高 21px → 有角标时 ★ 下移到角标正下方，避免叠字。
      角标现在挂在 .card-meta-row 里（手机 2 行布局所需），相邻选择器不再成立，
@@ -1017,13 +1023,8 @@ button.loadmore { display: block; margin: 14px auto 4px; padding: 8px 26px; font
   .card .prog-badge { font-size: var(--fz-xs); padding: 3px 8px; }
   .card-block { width: 50px; height: 66px; font-size: 22px; border-radius: var(--r-sm); }
   .card-info { margin-top: 10px; gap: 5px; }
-  .card-info em { font-size: var(--fz-lg); }
+  .card-info em { font-size: var(--fz-lg); line-height: 1.3; }
   .card-info small { font-size: var(--fz-xs); }
-  /* 卡片标题允许两行（不会被强行截） */
-  .card-info em {
-    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
-    overflow: hidden; white-space: normal; line-height: 1.3;
-  }
 
   /* 工具行：搜索框字号 + 排序下拉 */
   .shelf-tools { margin: 14px 0 6px; }
@@ -1357,69 +1358,73 @@ button.danger:hover { background: var(--danger-weak); }
   outline-offset: var(--focus-offset);
 }
 
-/* ============ 桌面书架卡：三段式试用版 ============
+/* ============ 桌面书架卡：三段式 ============
    只影响 ≥900px；手机端继续用现有的横向列表，不改 DOM/视觉。
-   结构：左封面（首字母色卡） | 右上书名 + 标签/章数字数 | 底部进度 + 星标 + ⋯。
-   旧桌面卡的色块在左上、右侧空着，标题被挤到下一行；这里把横向空白利用起来，
-   卡高通常还会比旧版低一截。 */
+   结构：左色卡 + 色卡下 ⋯ | 右书名（两行占位、垂直居中）+ 标签 + 章数字数/进度；
+   星标回到右上角，进度并入章数字数那一行，卡片不再留底部状态栏。 */
 @media (min-width: 900px) {
   /* 右栏需要至少约 140px，故最小卡宽从 190 提到 220；1280 仍是 5 列，1024 收 4 列。 */
   .grid { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 16px; }
   .card {
     display: grid; grid-template-columns: 44px minmax(0, 1fr);
-    column-gap: 10px; align-items: start;
-    padding: 14px 14px 44px;
-  }
-  /* 底部状态行与上方的书目区分开；发丝线只做结构提示，不把卡片切成两块。 */
-  .card::after {
-    content: ""; position: absolute; left: 14px; right: 14px; bottom: 38px;
-    border-top: 1px solid var(--line-soft); pointer-events: none;
+    grid-template-rows: auto auto; column-gap: 10px; row-gap: 4px;
+    align-items: start; padding: 14px;
   }
   .card-block {
     grid-column: 1; grid-row: 1;
     width: 44px; height: 58px; border-radius: var(--r-md);
   }
   .card-info {
-    grid-column: 2; grid-row: 1;
+    grid-column: 2; grid-row: 1 / span 2;
     margin-top: 0; min-width: 0; gap: 4px;
   }
-  .card-meta-row { display: block; min-width: 0; }
-  .card-meta-row small {
-    display: block; white-space: normal; overflow: visible; text-overflow: clip;
-    line-height: 1.4;
+  /* 书名始终预留两行高度，并把单行书名垂直居中；双行书名则正好填满这两行。 */
+  .card-info em {
+    display: flex; align-items: center; min-height: 2.6em; line-height: 1.3;
   }
+  /* 两行书名的字号降一档，让同一行尽量多露字；单行书名仍保持大字号。 */
+  .card-info em.two-line .card-title-text { font-size: var(--fz-md); }
+  /* 元信息两行：标签一行，章数字数 + 进度一行。进度紧接在「N 章 · X 万」后面，
+     不再单独占底部状态栏；窄卡时先让统计文字省略，进度保留完整。 */
+  .card-meta-row {
+    display: flex; flex-wrap: wrap; align-items: center;
+    column-gap: 0; row-gap: 2px; min-width: 0;
+  }
+  /* small 只承担手机端语义，桌面端拆掉盒子，让 tags / stats / 进度成为同一 flex 行。 */
+  .card-meta-row small { display: contents; }
   .card-meta-row .card-tags {
-    display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    display: block; flex: 0 0 100%; width: 100%;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
   .card-meta-row .card-stats {
-    display: block; margin-top: 2px;
+    display: block; flex: 0 1 auto; min-width: 0; margin-top: 2px;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
   .card-meta-row .card-sep { display: none; }
-  /* 进度从右上角移到卡片底部：未读完保持轻文字，读完才用实心强调色。 */
-  .card .prog-badge {
-    left: 14px; right: auto; top: auto; bottom: 13px;
-    padding: 0; background: none; color: var(--muted); font-size: var(--fz-xs);
-  }
-  .card .prog-badge.done {
-    bottom: 8px; padding: 3px 9px; background: var(--accent); color: #fff;
-    border-radius: var(--r-pill); font-size: var(--fz-2xs); font-weight: 600;
-  }
+  .card .prog-badge,
   .card .prog-empty {
-    display: inline; position: absolute; left: 14px; bottom: 13px;
-    color: var(--muted); font-size: var(--fz-xs);
+    position: static; inset: auto; flex: 0 0 auto; margin: 0 0 0 5px;
+    align-self: center; padding: 0; background: none; color: var(--muted);
+    font-size: var(--fz-xs); white-space: nowrap;
   }
-  /* 星标＝纯标记，只出现在有星标的书上，放在左下角状态行最前面。
-     不预留星位：未星标的书进度仍从 14px 起；有星标时进度右移 20px，避免与 ★ 重叠。
-     星标本体 pointer-events:none，加/取消星标仍走卡片 ⋯ 菜单，不会伪装成按钮。 */
+  .card .prog-empty { display: inline; }
+  /* 已读完仍是唯一实心强调；它现在落在章数字数行末尾，尽量收小，不抢标签。 */
+  .card .prog-badge.done {
+    padding: 1px 6px; background: var(--accent); color: #fff;
+    border-radius: var(--r-pill); font-size: var(--fz-3xs); line-height: 1.3; font-weight: 600;
+  }
+  /* 星标回到右上角，纯标记、不占位；有星标时只给书名让出右上角。 */
   .grid .card .card-star {
-    top: auto; right: auto; left: 14px; bottom: 12px;
-    font-size: 15px;
+    top: 9px; right: 9px; left: auto; bottom: auto; font-size: 15px;
   }
-  .grid .card.has-star .prog-badge,
-  .grid .card.has-star .prog-empty { left: 34px; }
-  .card .card-more { right: 8px; bottom: 6px; }
-  /* 批量选择模式没有进度/星标/⋯，不需要为底部状态行留空，也不要横线。 */
-  .card.picking { padding-bottom: 14px; }
-  .card.picking::after { display: none; }
+  .grid .card.has-star .card-info em { padding-right: 16px; }
+  /* ⋯ 移到色块正下方，和左列同一轴线；不再压右下角。 */
+  .card .card-more {
+    position: relative; inset: auto; grid-column: 1; grid-row: 2;
+    justify-self: center; align-self: start;
+    width: 24px; height: 22px; padding: 0; margin: 0;
+    display: grid; place-items: center; font-size: 18px; line-height: 1;
+  }
+  /* 批量选择模式没有进度/星标/⋯，不需要为底部状态行留空。 */
+  .card.picking { padding: 14px; }
 }

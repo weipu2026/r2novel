@@ -1,9 +1,10 @@
-/* ui-card-2026-12-06.test.mjs — 桌面书架卡（四标签 / 左下星标）
+/* ui-card-2026-12-06.test.mjs — 桌面书架卡（四标签 / 右上星标 / 统计行进度）
  *
- * 这组测试守的是这轮卡面收口的三个约束：
+ * 这组测试守的是这轮卡面收口的四个约束：
  *   ① 桌面最多渲染 4 个标签，超过的由 slice 截掉；手机只让前 2 个可见（CSS 裁切）；
  *   ② 星标是纯标记：只有 star=true 才渲染，不占位，加/取消走卡片 ⋯ 菜单；
- *   ③ 有星标时进度从 14px 右移到 34px，避免与左下角 ★ 重叠。
+ *   ③ 桌面星标回到右上角，⋯ 移到色块正下方；进度并入「章 · 字数」那一行；
+ *   ④ 书名默认两行高度，单行书名在两行区域内垂直居中，双行书名正好填满。
  *
  * makeCard 依赖较多全局，但都不涉及网络；用 _dom-stub 的真实 DOM 路径驱动，
  * 不把模板改成字符串断言，避免改类名/层级时静默假绿。
@@ -82,6 +83,7 @@ test('桌面卡最多渲染 4 个标签，手机只展示前 2 个', () => {
     '标签分隔符应放在后一项内部，手机裁切时才不会留下孤立 ·'
   );
   assert.equal(c.querySelector('.card-stats').textContent, '3 章 · 12 万', '章数字数必须仍独立成项');
+  assert.equal(c.querySelector('.card-title-text').textContent, '测试书', '书名内层应保留完整标题节点');
   assert.equal(c.querySelector('.prog-empty').textContent, '未读');
   assert.ok(c.querySelector('.card-more'), '每本书都应有 ⋯ 菜单入口');
   assert.equal(c.querySelector('.card-star'), null, '未标星时不应渲染星标占位');
@@ -108,19 +110,44 @@ test('星标书才渲染 ★，已读完卡同时保留 done 进度', () => {
   assert.equal(c.querySelector('.prog-empty'), null, '有进度时不应再生成未读占位');
 });
 
-test('桌面星标固定在左下，有星标时进度右移；加取消仍走 ⋯ 菜单', () => {
-  assert.match(APP, /\(b\.star \? ' has-star' : ''\)/);
-  assert.match(APP, /b\.star \? '取消星标' : '标为星标'/);
+test('桌面卡：书名两行居中、星标右上、进度并入统计行、⋯ 在色块下', () => {
+  assert.match(APP, /card-title-text/, '书名需要内层节点承受两行截断');
+  assert.match(APP, /metaRow\.appendChild\(empty\)/, '未读占位也要进入统计行容器');
   assert.match(
     CSS,
-    /\.grid \.card \.card-star \{\s*top: auto; right: auto; left: 14px; bottom: 12px;\s*font-size: 15px;/,
-    '星标应固定在桌面卡片左下角'
+    /\.card-info em \{\s*display: flex; align-items: center; min-height: 2\.6em;/,
+    '书名外层应预留两行高度并把单行书名垂直居中'
   );
   assert.match(
     CSS,
-    /\.grid \.card\.has-star \.prog-badge,[\s\S]*?\.grid \.card\.has-star \.prog-empty \{ left: 34px; \}/,
-    '有星标时进度/未读必须右移，避免与 ★ 重叠'
+    /\.card-info em\.two-line \.card-title-text \{ font-size: var\(--fz-md\); \}/,
+    '两行书名应降一档字号，尽量多露标题'
   );
+  assert.match(CSS, /max-height: 2\.6em/, '书名内层必须硬性限制两行');
+  assert.match(CSS, /font-size: var\(--fz-3xs\)/, '已读完胶囊应使用更小字号');
+  assert.match(APP, /fitCardTitles/, '应实测书名行数，而不是按字数猜');
+  assert.match(
+    CSS,
+    /\.card-meta-row \{\s*display: flex; flex-wrap: wrap; align-items: center;/,
+    '章数字数与进度应共用同一行 flex'
+  );
+  assert.match(
+    CSS,
+    /\.card-meta-row small \{ display: contents; \}/,
+    '桌面端应把 tags / stats / 进度摊到同一 flex 行'
+  );
+  assert.match(
+    CSS,
+    /\.grid \.card \.card-star \{\s*top: 9px; right: 9px; left: auto; bottom: auto;/,
+    '桌面星标应固定在右上角'
+  );
+  assert.match(
+    CSS,
+    /\.card \.card-more \{\s*position: relative; inset: auto; grid-column: 1; grid-row: 2;/,
+    '⋯ 应移到色块下方，并仍作为触控热区的定位父级'
+  );
+  assert.match(CSS, /\.card \.prog-badge\.done \{[\s\S]*?border-radius: var\(--r-pill\)/, '已读完仍应是实心胶囊');
+  assert.doesNotMatch(CSS, /\.card::after \{/, '不应再保留底部全宽发丝线');
   const baseStar = CSS.match(/\.card \.card-star \{([\s\S]*?)\}/);
   assert.ok(baseStar, '缺少基础星标规则');
   assert.match(baseStar[1], /pointer-events:\s*none/, '星标应是纯标记，不是伪按钮');

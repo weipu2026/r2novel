@@ -369,6 +369,8 @@ export function init() {
     }
     placeSheet(sheetAnchor);
   });
+  // 桌面宽度变化会改变书名折行数：重新判断哪些书名需要降一档字号。
+  window.addEventListener('resize', scheduleTitleFit, { passive: true });
   // 书架滚动：桌面锚定操作单是 fixed 定位、不跟随锚点，滚动后会"飘"在旧坐标上 →
   // 滚动即关闭。只关锚定模式（sheetAnchor 非空）；手机底部操作单保持不动（本就固定在底部）。
   const shelfBody = $('.shelf-body', els.shelf);
@@ -567,6 +569,7 @@ function showView(name) {
   els.sheet.classList.add('hidden');
   if (name === 'read') els.readRoot.classList.remove('hidden');
   else els[name].classList.remove('hidden');
+  if (name === 'shelf') scheduleTitleFit();
 }
 
 /* ---------- 登录 ---------- */
@@ -931,6 +934,43 @@ function renderGrid(list) {
       box.append(strong, p, btn);
       grid.appendChild(box);
     }
+  }
+  scheduleTitleFit();
+}
+
+/* 书名两行判定：CSS 的 line-clamp 只能截断，无法知道实际折了几行。
+ * 先按默认字号量一次，再把「占了两行」的书名降一档字号（见 .two-line）。
+ * 用 rAF 合并同帧内的重绘与 resize；移动端直接移除标记，不改变原来的单行列表。 */
+let titleFitFrame = 0;
+function scheduleTitleFit() {
+  if (typeof window === 'undefined') return;
+  if (typeof window.requestAnimationFrame !== 'function') {
+    fitCardTitles();
+    return;
+  }
+  if (titleFitFrame) window.cancelAnimationFrame(titleFitFrame);
+  titleFitFrame = window.requestAnimationFrame(() => {
+    titleFitFrame = 0;
+    fitCardTitles();
+  });
+}
+
+function fitCardTitles() {
+  const grid = els.grid;
+  if (!grid || typeof window === 'undefined') return;
+  const desktop =
+    typeof window.matchMedia === 'function' && window.matchMedia('(min-width: 900px)').matches;
+  const titles = grid.querySelectorAll('.card-info em');
+  for (const em of titles) {
+    // 必须先按默认字号量：保留 .two-line 会把字号降档，折行数可能因此变化。
+    em.classList.remove('two-line');
+    if (!desktop) continue;
+    const text = em.querySelector('.card-title-text');
+    if (!text) continue;
+    const cs = getComputedStyle(text);
+    const lh = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.3;
+    const h = text.getBoundingClientRect().height;
+    if (lh > 0 && h > lh * 1.5) em.classList.add('two-line');
   }
 }
 
@@ -1331,9 +1371,14 @@ function makeCard(b) {
   const info = document.createElement('span');
   info.className = 'card-info';
   const t = document.createElement('em');
-  t.textContent = b.title;
-  // 元信息行容器：桌面端只是 <small> 的无害外壳（角标在其内部绝对定位，不参与排版），
-  // 手机端则是「2 行卡片」的承载者——进度角标从独占第 3 行改为 inline 落在这行的右端。
+  // 书名单独包一层：外层负责桌面端两行高度的垂直居中，内层负责两行截断。
+  // 否则 -webkit-box 的截断显示与 flex 居中不能同时成立，单行书名会贴顶。
+  const titleText = document.createElement('span');
+  titleText.className = 'card-title-text';
+  titleText.textContent = b.title;
+  t.appendChild(titleText);
+  // 元信息行容器：手机端是「书名 / tags+统计+进度」两行卡片的第二行；
+  // 桌面端用 flex 拆成 tags 与「章数字数 + 进度」两行，进度紧接统计文字。
   const metaRow = document.createElement('span');
   metaRow.className = 'card-meta-row';
   const m = document.createElement('small');
@@ -1410,16 +1455,16 @@ function makeCard(b) {
       }
       metaRow.appendChild(p);
       // <900 的旧卡用「有没有角标」决定 ★ 落点（有角标就下移一行）；
-      // ≥900 的三段式则由 CSS 把 ★ 固定到左下，不参与这条旧规则。
+      // ≥900 的三段式由 CSS 把 ★ 固定到右上角，不参与这条旧规则。
       // 原先是 `.prog-badge + .card-star` 相邻选择器：角标一挪进 .card-meta-row 就失效，
       // 且相邻关系是静默的（插个元素就错位）。改成显式类，谁也不用再数兄弟顺序。
       c.classList.add('has-badge');
     } else {
-      // 桌面三段式需要底部行有稳定内容；手机端继续让未读卡保持干净（该节点默认 display:none）。
+      // 桌面三段式把「未读」并入章数字数行；手机端该节点默认 display:none，仍保持干净两行。
       const empty = document.createElement('span');
       empty.className = 'prog-empty';
       empty.textContent = '未读';
-      c.appendChild(empty);
+      metaRow.appendChild(empty);
     }
     // 星标＝金色 ★ 浮层（绝对定位，不进文档流）。原「★ 星标」胶囊与「完结」同行时，
     // 标记行会把卡片撑高 26px（桌面一排高低不齐、手机单卡多占 24px），浮层则完全不影响卡高。

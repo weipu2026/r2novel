@@ -103,7 +103,7 @@ test('正文标题与书架书名都限制两行', () => {
   assert.ok(chHead, '缺少 .ch-head h2');
   assert.match(chHead[1], /-webkit-line-clamp:\s*2/, '正文标题没有两行截断');
   assert.match(chHead[1], /-webkit-box-orient:\s*vertical/);
-  const card = css.match(/\.card-info em \{([\s\S]*?)\}/);
-  assert.ok(card, '缺少 .card-info em');
+  const card = css.match(/\.card-info em \.card-title-text \{([\s\S]*?)\}/);
+  assert.ok(card, '缺少 .card-info em .card-title-text');
   assert.match(card[1], /-webkit-line-clamp:\s*2/, '书架书名没有两行截断');
 });

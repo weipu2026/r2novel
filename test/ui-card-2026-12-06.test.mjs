@@ -87,6 +87,8 @@ test('进度角标统一为紧凑的「2/3」，不再渲染长短双文案', ()
   const c = makeCard(book({ reading: true }));
 
   assert.equal(c.querySelector('.prog-badge').textContent, '2/3');
+  assert.equal(c.querySelector('.prog-badge').title, '阅读进度 2/3', '在读进度应有完整悬停提示');
+  assert.equal(c.querySelector('.prog-badge').classList.contains('reading'), true, '在读进度应带 reading 类以使用桌面强调色');
   assert.equal(c.querySelector('.pb-full'), null, '不应再渲染桌面长文案节点');
   assert.equal(c.querySelector('.pb-compact'), null, '不应再渲染移动端短文案节点');
 });
@@ -102,7 +104,9 @@ test('桌面卡最多渲染 4 个标签，手机只展示前 2 个', () => {
     ['文学', ' · 悬疑', ' · 历史', ' · 青春'],
     '标签分隔符应放在后一项内部，手机裁切时才不会留下孤立 ·'
   );
-  assert.equal(c.querySelector('.card-stats').textContent, '3 章 · 12 万', '章数字数必须仍独立成项');
+  assert.equal(c.querySelector('.card-stats').title, '3 章 · 12 万', '统计应带完整值 title，悬停可看全量');
+  assert.equal(c.querySelector('.card-stats-chapters').textContent, '3 章', '章数应独立成 span，空间不足时优先省略');
+  assert.equal(c.querySelector('.card-stats-words').textContent, '12 万', '字数应独立成 span，固定保留');
   assert.equal(c.querySelector('.card-title-text').textContent, '测试书', '书名内层应保留完整标题节点');
   assert.equal(c.querySelector('.prog-empty').textContent, '未读');
   assert.ok(c.querySelector('.card-more'), '每本书都应有 ⋯ 菜单入口');
@@ -121,6 +125,7 @@ test('星标书才渲染 ★，已读完卡同时保留 done 进度', () => {
   const c = makeCard(book({ star: true, done: true }));
 
   assert.equal(c.classList.contains('has-star'), true);
+  assert.equal(c.querySelector('.card-star').title, '已加星标', '星标应有鼠标悬停提示');
   assert.ok(c.querySelector('.card-more'), '星标书同样保留 ⋯ 菜单入口');
   assert.equal(c.querySelector('.card-star').textContent, '★');
   assert.equal(c.querySelector('.card-star').getAttribute('aria-label'), '已加星标');
@@ -155,6 +160,31 @@ test('桌面卡：书名两行居中、星标右上、进度并入统计行、�
     CSS,
     /\.card-stats-line \{\s*display: flex; flex-wrap: nowrap; align-items: center;/,
     '桌面端统计与进度必须共用一条禁止换行的 flex 行'
+  );
+  assert.match(
+    CSS,
+    /\.card-stats-line \.card-stats \{[^}]*color: var\(--muted\);[^}]*font-size: var\(--fz-xs\);/,
+    '统计移出 <small> 后，基础段必须补回弱化色/字号（否则 481–899px 区间样式丢失）'
+  );
+  assert.match(
+    CSS,
+    /\.card-stats-chapters \{[^}]*text-overflow: ellipsis;/,
+    '章数应独立成可省略 span，空间不足时优先截章数'
+  );
+  assert.match(
+    CSS,
+    /\.card-stats\.stats-omit-chapters \.card-stats-chapters/,
+    '章数被压到画不出省略号时，应有隐藏章数、只留字数的兜底'
+  );
+  assert.match(
+    CSS,
+    /\.card \.prog-badge\.reading \{[^}]*color: var\(--accent\);[^}]*font-weight: 600;/,
+    '在读进度应改用主题色 + 600 字重，不再画圆点'
+  );
+  assert.equal(CSS.includes('.card .prog-badge.reading::before'), false, '在读进度不应再渲染圆点伪元素');
+  assert.ok(
+    CSS.indexOf('.card .prog-badge.reading {') > CSS.lastIndexOf('@media (min-width: 900px)'),
+    '在读强调必须写在 ≥900px 媒体块内，手机列表保持灰色进度'
   );
   assert.match(
     CSS,

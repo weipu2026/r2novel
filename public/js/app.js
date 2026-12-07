@@ -940,6 +940,7 @@ function renderGrid(list) {
 
 /* 书名两行判定：CSS 的 line-clamp 只能截断，无法知道实际折了几行。
  * 先按默认字号量一次，再把「占了两行」的书名降一档字号（见 .two-line）。
+ * 同一帧顺带给统计行做章数省略兜底（章数被压到画不出省略号时整段隐藏）。
  * 用 rAF 合并同帧内的重绘与 resize；移动端直接移除标记，不改变原来的单行列表。 */
 let titleFitFrame = 0;
 function scheduleTitleFit() {
@@ -971,6 +972,19 @@ function fitCardTitles() {
     const lh = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.3;
     const h = text.getBoundingClientRect().height;
     if (lh > 0 && h > lh * 1.5) em.classList.add('two-line');
+  }
+  // 章数被压到只剩几个像素时，text-overflow 画不出省略号，会显示成「1 123.4 万」
+  // 这种看起来像字数被改错的假数字。此时干脆连章数和分隔符一起省略，只留字数；
+  // 完整值仍在 .card-stats 的 title 里。只在桌面卡执行，手机列表保持原样。
+  const statList = grid.querySelectorAll('.card-stats');
+  for (const stats of statList) {
+    stats.classList.remove('stats-omit-chapters');
+    if (!desktop) continue;
+    const chapters = stats.querySelector('.card-stats-chapters');
+    if (!chapters) continue;
+    if (chapters.clientWidth > 0 && chapters.clientWidth < 16 && chapters.scrollWidth > chapters.clientWidth + 1) {
+      stats.classList.add('stats-omit-chapters');
+    }
   }
 }
 
@@ -1391,9 +1405,11 @@ function makeCard(b) {
   // 章数上万也压成「1.2 万章」；一万以下仍保留精确章数。
   // 一万以下仍保留「845 字」（纯数字看不懂）。fmtWords 是 store.js 的共享函数，
   // 书架总计 / 上传统计 / 章节编辑器等处照旧，这里只做卡片局部精简。
+  // fmtChapters 恒返回非空（0 → 「0 章」），wc 恒非空，两段直接拼接即可。
+  const chapters = fmtChapters(b.chapterCount);
   const wc = fmtWords(b.wordCount).replace(/ 万字$/, ' 万');
-  const stats = [fmtChapters(b.chapterCount), wc].filter(Boolean).join(' · ');
-  // 手机端 tags / stats 仍内联成一行；桌面端由 CSS 拆成两行，标签单行省略、章数字数恒完整。
+  const statsText = `${chapters} · ${wc}`;
+  // 手机端 tags / stats 仍内联成一行；桌面端由 CSS 拆成两行，标签单行省略、字数恒完整。
   // 分隔符也放在 DOM 里，避免只改 CSS 时手机端丢掉「 · 」。
   if (hasTags) {
     const tagSpan = document.createElement('span');
@@ -1406,8 +1422,6 @@ function makeCard(b) {
       tagSpan.appendChild(item);
     });
     m.appendChild(tagSpan);
-  }
-  if (hasTags && stats) {
     const sep = document.createElement('span');
     sep.className = 'card-sep';
     sep.textContent = ' · ';
@@ -1415,7 +1429,19 @@ function makeCard(b) {
   }
   const statSpan = document.createElement('span');
   statSpan.className = 'card-stats';
-  statSpan.textContent = stats;
+  // 章数单独成 span 并在空间不足时先省略；字数固定不收缩，保证「N 章 · X 万」里的
+  // 字数始终可见（原先整串尾部截断，先被吃掉的恰恰是字数）。title 兜住完整值。
+  statSpan.title = statsText;
+  const chapterSpan = document.createElement('span');
+  chapterSpan.className = 'card-stats-chapters';
+  chapterSpan.textContent = chapters;
+  const statsSep = document.createElement('span');
+  statsSep.className = 'card-stats-sep';
+  statsSep.textContent = ' · ';
+  const wordsSpan = document.createElement('span');
+  wordsSpan.className = 'card-stats-words';
+  wordsSpan.textContent = wc;
+  statSpan.append(chapterSpan, statsSep, wordsSpan);
   // 统计与进度共用一条 nowrap 行：章数/字数再长，也只让统计文字省略，
   // 进度不会被 flex-wrap 推到下一行。手机上这个容器是 display:contents，
   // 统计/进度仍按原布局参与 .card-meta-row，不改变移动端列表。
@@ -1443,8 +1469,13 @@ function makeCard(b) {
     const badge = progBadgeText(b);
     if (badge) {
       const p = document.createElement('span');
-      p.className = 'prog-badge' + (readState(b) === 'done' ? ' done' : '');
+      const state = readState(b);
+      p.className = 'prog-badge' + (state === 'done' ? ' done' : state === 'reading' ? ' reading' : '');
       p.textContent = badge;
+      let badgeTitle = badge;
+      if (state === 'done') badgeTitle = '已读完';
+      else if (state === 'reading' && badge !== '在读') badgeTitle = '阅读进度 ' + badge;
+      p.title = badgeTitle;
       statsLine.appendChild(p);
       // <900 的旧卡用「有没有角标」决定 ★ 落点（有角标就下移一行）；
       // ≥900 的三段式由 CSS 把 ★ 固定到右上角，不参与这条旧规则。
@@ -1466,6 +1497,7 @@ function makeCard(b) {
       s.className = 'card-star';
       s.setAttribute('role', 'img');
       s.setAttribute('aria-label', '已加星标');
+      s.title = '已加星标';
       s.textContent = '★';
       c.appendChild(s);
     }

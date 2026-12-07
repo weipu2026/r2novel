@@ -829,8 +829,27 @@ button.loadmore { display: block; margin: 14px auto 4px; padding: 8px 26px; font
    手机端是「书名 / 元信息+进度」两行布局的第二行。 */
 .card-meta-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .card-meta-row small { min-width: 0; }
-/* 统计 + 进度在桌面端共用一个 nowrap 容器；手机上拆掉盒子，保持原有元信息行排版。 */
+/* 统计 + 进度在桌面端共用一个 nowrap 容器；手机/平板上拆掉盒子，保持原有元信息行排版。 */
 .card-stats-line { display: contents; }
+/* 统计原先在 <small> 里继承 .card-info small 的弱化色/字号/省略号；
+   移出后必须在基础段补回等价规则，否则 481–899px 区间（两个媒体块都不命中）
+   会退化成 15px 正文色且无省略号，长章数字数直接溢出卡片。
+   章数/字数是两个独立 flex 项：空间不足时章数先省略，字数固定保留。 */
+.card-stats-line .card-stats {
+  display: flex; align-items: baseline; min-width: 0;
+  color: var(--muted); font-size: var(--fz-xs); line-height: normal; white-space: nowrap;
+  overflow: hidden;
+}
+.card-stats-chapters {
+  display: block; flex: 0 1 auto; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.card-stats-sep,
+.card-stats-words { flex: 0 0 auto; white-space: nowrap; }
+/* 章数被压到只剩几个像素时省略号根本画不出来，会显示成「1 123.4 万」的假数字；
+   此时由 fitCardTitles 打上钩子，连章数和分隔符一起隐藏，只保留字数。 */
+.card-stats.stats-omit-chapters .card-stats-chapters,
+.card-stats.stats-omit-chapters .card-stats-sep { display: none; }
 /* 桌面三段式最多渲染 4 个标签；手机/平板旧卡仍只显示前 2 个，
    避免标签把「章 · 字数」挤出这一行。 */
 @media (max-width: 899px) {
@@ -1297,13 +1316,8 @@ button.danger:hover { background: var(--danger-weak); }
      需要 277px，末尾「452 万」会被省略号吃掉；降一档后需要 254px，留 14px 余量。
      角标同步降到 11px 是为了同一行字号统一（混排 12/11 会显脏），不是为了省宽度。 */
   .card-meta-row small { font-size: var(--fz-2xs); }
-  /* 统计已从 <small> 移到 .card-stats-line（手机端 display:contents）：
-     字号/颜色/省略号必须补回来，否则统计会回到 12px 并变成正文色。 */
-  .card-stats-line .card-stats {
-    display: block; min-width: 0; color: var(--muted);
-    font-size: var(--fz-2xs); line-height: normal;
-    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  }
+  /* 统计基础样式见上方基础段；手机端只需把字号降一档到 11px。 */
+  .card-stats-line .card-stats { font-size: var(--fz-2xs); }
   .card .prog-badge {
     position: static; flex: 0 0 auto; margin-left: auto;
     background: none; color: var(--muted); font-size: var(--fz-2xs);
@@ -1405,17 +1419,19 @@ button.danger:hover { background: var(--danger-weak); }
     display: flex; flex-wrap: nowrap; align-items: center;
     flex: 0 0 100%; min-width: 0; margin-top: 2px;
   }
-  .card-stats-line .card-stats {
-    display: block; flex: 0 1 auto; min-width: 0; margin: 0;
-    color: var(--muted); font-size: var(--fz-xs); line-height: normal;
-    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  }
+  .card-stats-line .card-stats { flex: 0 1 auto; margin: 0; }
   .card-meta-row .card-sep { display: none; }
   .card .prog-badge,
   .card .prog-empty {
     position: static; inset: auto; flex: 0 0 auto; margin: 0 0 0 5px;
     align-self: center; padding: 0; background: none; color: var(--muted);
     font-size: var(--fz-xs); white-space: nowrap;
+  }
+  /* 在读进度不用圆点：统计行里已经有「·」分隔，再放一个实心点会像第二个分隔符。
+     改成进度文字本身用主题色 + 600 字重，未读仍是灰字，已读完仍是实心胶囊。
+     只放在 ≥900px 桌面块里，手机列表保持原有灰色进度。 */
+  .card .prog-badge.reading {
+    color: var(--accent); font-weight: 600;
   }
   .card .prog-empty { display: inline; }
   /* 已读完仍是唯一实心强调；它现在落在章数字数行末尾，尽量收小，不抢标签。 */

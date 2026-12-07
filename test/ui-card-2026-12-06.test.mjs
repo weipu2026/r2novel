@@ -163,6 +163,11 @@ test('桌面卡：书名两行居中、星标右上、进度并入统计行、�
   );
   assert.match(
     CSS,
+    /\.card \.prog-badge,\s*\.card \.prog-empty \{[^}]*margin: 0 0 0 auto;/,
+    '桌面进度应靠右，与标题右缘对齐'
+  );
+  assert.match(
+    CSS,
     /\.card-stats-line \.card-stats \{[^}]*color: var\(--muted\);[^}]*font-size: var\(--fz-xs\);/,
     '统计移出 <small> 后，基础段必须补回弱化色/字号（否则 481–899px 区间样式丢失）'
   );

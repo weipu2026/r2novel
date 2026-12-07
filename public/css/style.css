@@ -1423,7 +1423,7 @@ button.danger:hover { background: var(--danger-weak); }
   .card-meta-row .card-sep { display: none; }
   .card .prog-badge,
   .card .prog-empty {
-    position: static; inset: auto; flex: 0 0 auto; margin: 0 0 0 5px;
+    position: static; inset: auto; flex: 0 0 auto; margin: 0 0 0 auto;
     align-self: center; padding: 0; background: none; color: var(--muted);
     font-size: var(--fz-xs); white-space: nowrap;
   }

@@ -344,7 +344,7 @@ test/                   746 项单测（65 文件；opds-2026-12-10.test.mjs = O
 ## 4. 验证命令（改动后按此顺序，缺一不可）
 
 ```bash
-npm run check          # 门禁一次跑完五段，任一有问题即 CHECK_FAIL 且 RC=1
+npm run check          # 门禁一次跑完六段，任一有问题即 CHECK_FAIL 且 RC=1
 #   ① 语法：全仓库 node --check（SYNTAX_OK · 50 files；易漂移计数以门禁实际输出为准）
 #      跳过 node_modules / data-* / .git / .ui-tests / .wrangler / shots
 #   ② 模块一致性（MODULE_OK · 23 files）：只查 public/**/*.js，补 ① 抓不到的运行时缺陷
@@ -361,6 +361,11 @@ npm run check          # 门禁一次跑完五段，任一有问题即 CHECK_FAI
 #      必须完全相同（任一端漏实现一个原语，症状是测试静默失真、零覆盖）
 #   ⑤ SW SHELL 双向比对（SHELL_OK）：public/ 全部静态资源必须在 SHELL 预缓存清单里
 #      （SW MISSING），SHELL 条目必须真实存在（SW UNKNOWN）——手写清单漂移在此被拦
+#   ⑥ WR RULES（WR_RULES_OK）：wrangler.toml 的 run_worker_first 不许冗余、不许漏项。
+#      ★ 这两条 wrangler **只在 deploy 时**检查：写 `"/opds/"` 又写了 `"/opds/*"` 会直接
+#      `✘ Invalid routes in run_worker_first: '/opds/' is redundant` 让部署失败，而单测与
+#      前五段门禁全绿（2026-12-10 CI 48508427104 实际发生）。漏项则请求直达 ASSETS 吃 404，
+#      鉴权门被绕过。本地可用 `npx wrangler@4.129.0 deploy --dry-run --outdir /tmp/d` 复现
 npm test               # 746 项单测（含 index-shards 分片专项、opds-2026-12-10 OPDS ETag/搜索/封面/长书兜底、mobile-reader 手机阅读器、cleaner 清洗（含水印可读性判据）、editor-ui 章节编辑器 DOM 桩回归、ui-polish UI 收口、ui-filter-responsive 筛选响应式、ui-card-2026-12-06 桌面卡四标签/左下星标、trash-backup 索引备份清理）
 # UI 回归（每套独立数据目录、串行跑）：一条命令 `.ui-tests/run-full-regression.sh`
 #   （启服 + 冒烟 + 21 套 UI 同一进程树；⚠️ 沙箱守卫会拦「一次删 >50 文件」，`data-*` 上千文件必撞

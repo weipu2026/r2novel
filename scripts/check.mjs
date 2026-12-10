@@ -1,4 +1,4 @@
-/* check.mjs — 跨平台门禁，`npm run check` 一次跑完五段：
+/* check.mjs — 跨平台门禁，`npm run check` 一次跑完六段：
  *   ① 语法门禁：node --check 递归遍历全仓库（跳过 node_modules / .git / .ui-tests / shots / .wrangler / data-*）
  *   ② 模块一致性：浏览器侧 public/**\/*.js + node 侧（src/、scripts/）反向导入白名单 ——
  *      node --check 只看语法，抓不到下面三类「运行时才炸」的缺陷，
@@ -14,6 +14,8 @@
  *      + ENV PARSE（禁止 Number(env.X || D)——非数字串变 NaN 使上限静默失效）
  *   ④ 三端 store 原语一致性：生产 R2 / dev fs / 测试 memStore 的 async 方法集必须完全相同
  *   ⑤ SW SHELL 双向比对（service worker 预缓存清单 ↔ 实际 import 图）
+ *   ⑥ WR RULES：wrangler.toml 的 run_worker_first 不许冗余（wrangler 会直接让 deploy 失败）、
+ *      不许漏项（漏了请求直达 ASSETS 吃 404，鉴权门被绕过）
  */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -552,6 +554,46 @@ function staticReach() {
     for (const s of reach) {
       if (!shellSet.has(s)) say('SW SHELL', `首屏静态可达的 ${s} 不在 SHELL（离线首访缺文件）`);
     }
+  }
+}
+
+/* ══════════════ ⑥ run_worker_first 路由规则 ══════════════
+ * wrangler 对 run_worker_first 有两条只在 `deploy` 时才检查的硬规则，本地单测与其它门禁都碰不到：
+ *   a) 冗余即报错：`"/opds/*"` 存在时再写 `"/opds/"`，deploy 直接
+ *      `✘ [ERROR] Invalid routes in run_worker_first: '/opds/' is redundant`（2026-12-10 实际踩到，
+ *      CI 48508427104 红在「部署 Worker」这一步，而 746 项单测 + 五门禁全绿）。
+ *   b) 漏项不报错但功能坏：路径不在清单里 → 请求直达 ASSETS 吃 404，Worker 鉴权门根本不经过，
+ *      阅读器看到的是「资源不存在」而不是「鉴权失败」，排查方向完全被带偏。
+ * 所以这里把「必须覆盖的路径」写成清单，两头都卡住。
+ */
+{
+  const WR = path.join(ROOT, 'wrangler.toml');
+  const toml = fs.existsSync(WR) ? fs.readFileSync(WR, 'utf8') : '';
+  const before = problems;
+  const m = /^[ \t]*run_worker_first\s*=\s*\[([^\]]*)\]/m.exec(toml);
+  if (!m) {
+    say('WR_RULES', 'wrangler.toml 里找不到 run_worker_first（ASSETS 会绕过 Worker 鉴权门）');
+  } else {
+    const rules = [...m[1].matchAll(/"([^"]*)"/g)].map((x) => x[1]);
+    // 去重（同一路径写两次也是 wrangler 报错的形态之一）
+    const dup = rules.filter((v, i) => rules.indexOf(v) !== i);
+    if (dup.length) say('WR_RULES', `run_worker_first 存在重复条目：${[...new Set(dup)].join(' ')}`);
+    // 冗余：通配规则 `X/*` 已经覆盖 `X/` 及其下所有路径
+    for (const a of rules) {
+      if (!a.endsWith('/*')) continue;
+      const prefix = a.slice(0, -1); // '/opds/'
+      for (const b of rules) {
+        if (b === a) continue;
+        if (b === prefix || b.startsWith(prefix)) {
+          say('WR_RULES', `${b} 被 ${a} 完全覆盖 → wrangler deploy 会报 Invalid routes in run_worker_first`);
+        }
+      }
+    }
+    // 漏项：这几条路由由 Worker 提供，必须进清单（顺序与含义见 wrangler.toml 注释）
+    for (const need of ['/api/*', '/opds', '/opds/*', '/export/*', '/cover/*']) {
+      if (!rules.includes(need)) say('WR_RULES', `缺少 ${need}（请求会直达 ASSETS 吃 404，而不是走 Worker 鉴权）`);
+    }
+    if (problems === before) console.log(`WR_RULES_OK · ${rules.length} 条（${rules.join(' ')}）`);
   }
 }
 

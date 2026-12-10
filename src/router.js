@@ -52,7 +52,7 @@ import {
   apiPatchBook,
 } from './api/chapters.js';
 import { apiDiagOrphans, apiPurgeOrphans } from './api/diag.js';
-import { opdsCatalog, opdsExport } from './api/opds.js';
+import { opdsCatalog, opdsSearch, opdsCover, opdsExport } from './api/opds.js';
 import { apiProgressGet, apiProgressPut } from './api/progress.js';
 import { apiTrashList, apiTrashClear, apiRestore, apiSoftDelete, apiTrashPurge } from './api/trash.js';
 import { verifyCookie } from './core/auth.js';
@@ -267,6 +267,39 @@ async function handleApi(req, env, store, url, p) {
 export async function handleRequest(req, env, store) {
   const url = new URL(req.url);
   const p = url.pathname;
+
+  // OPDS 搜索 feed（第三方阅读器通道）：必须在 /opds 的精确匹配之外单独接，
+  // 且要包 try —— 与目录同理，异常不能冒成平台 HTML 500。
+  if (/^\/opds\/search\/?$/.test(p)) {
+    if (req.method !== 'GET') {
+      await dropBody(req);
+      return json({ error: 'method' }, 405);
+    }
+    try {
+      return await opdsSearch(req, env, store);
+    } catch (e) {
+      console.error('[opds/search] 未捕获异常:', e && e.stack ? e.stack : e);
+      return json({ error: '搜索失败，请稍后重试' }, 502);
+    }
+  }
+  // 动态封面（OPDS 条目里的 rel="image"）：纯生成，不读正文、不落存储
+  const mCover = /^\/cover\/([^/]+)\.svg$/.exec(p);
+  if (mCover) {
+    if (!isSafeId(mCover[1])) {
+      await dropBody(req);
+      return notFound();
+    }
+    if (req.method !== 'GET') {
+      await dropBody(req);
+      return json({ error: 'method' }, 405);
+    }
+    try {
+      return await opdsCover(req, env, store, mCover[1]);
+    } catch (e) {
+      console.error('[cover] 未捕获异常:', e && e.stack ? e.stack : e);
+      return json({ error: '封面生成失败' }, 502);
+    }
+  }
 
   // OPDS / 整本导出（第三方阅读器通道，独立于 /api/*）
   if (/^\/opds\/?$/.test(p)) {

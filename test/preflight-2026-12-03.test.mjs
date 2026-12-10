@@ -33,10 +33,12 @@ function bodyOf(src, name) {
 const OPDS_CT = 'application/atom+xml; profile=opds-catalog; kind=acquisition; charset=utf-8';
 const basic = (user, pass) => 'Basic ' + Buffer.from(user + ':' + pass).toString('base64');
 
-/* ── ① OPDS 缓存命中：返回给客户端的必须是 no-store ──
+/* ── ① OPDS 缓存命中：返回给客户端的必须是 private, no-cache ──
  * 缓存副本本身带 max-age=60（不带就存不进 Cache API），上一版把 `hit` 原样 return ——
- * 等于把私人书目交给浏览器/中间缓存留 60s，与本函数的承诺相反。 */
-test('OPDS 缓存命中：响应头重新按对外口径给（no-store），不是缓存副本的 max-age', async () => {
+ * 等于把私人书目交给浏览器/中间缓存留 60s，与本函数的承诺相反。
+ * 2026-12-10：对外口径从 no-store 改为 private, no-cache —— 否则浏览器不存响应，
+ * 永远不会发 If-None-Match，目录的 ETag/304 就形同虚设（与书架响应同一取舍）。 */
+test('OPDS 缓存命中：响应头重新按对外口径给（private, no-cache），不是缓存副本的 max-age', async () => {
   const store = memStore();
   const cookie = await login(store);
   // 必须先有一本书：缓存键依赖 root 的 etag，空库（root 尚未生成）本来就无从命中
@@ -61,7 +63,7 @@ test('OPDS 缓存命中：响应头重新按对外口径给（no-store），不�
     const r = await call(store, req('/opds', { headers: { authorization: basic('r', 'test-pass') } }));
     assert.equal(r.status, 200);
     assert.equal(r.text, cached, '命中必须直接复用缓存体（省掉读+解析+拼 XML）');
-    assert.equal(r.headers.get('cache-control'), 'no-store', '命中路径也必须 no-store，否则私人目录被留 60s');
+    assert.equal(r.headers.get('cache-control'), 'private, no-cache', '命中路径也必须按对外口径，不能把 max-age=60 吐给客户端');
     assert.equal(r.headers.get('content-type'), OPDS_CT, '重包响应不能丢 content-type（阅读器按它判格式）');
     assert.equal(puts.length, 0, '命中不该再写一次缓存');
   } finally {

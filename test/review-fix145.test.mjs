@@ -683,7 +683,9 @@ test('P2-4/P2-5 删书 catch 补 handleAuth；finishLogout 推进 shelfSeq；bin
 
 test('P2-6 sw 白名单放行 /opds 与 /opds/ 两种形态', () => {
   const sw = read('public/sw.js');
-  assert.match(sw, /url\.pathname === '\/opds' \|\| url\.pathname === '\/opds\/'/, '漏放 /opds/ → 已鉴权 OPDS 全目录进 SW 缓存，登出后仍可读');
+  // 2026-12-10：/opds/ 前缀同时覆盖 /opds/search，另加 /cover/（封面含书名，同样不能进 SW 缓存）
+  assert.match(sw, /url\.pathname === '\/opds' \|\| url\.pathname\.startsWith\('\/opds\/'\)/, '漏放 /opds/ → 已鉴权 OPDS 全目录进 SW 缓存，登出后仍可读');
+  assert.match(sw, /url\.pathname\.startsWith\('\/cover\/'\)/, '封面同样是私人内容，必须网络直走');
 });
 
 test('P2-7 prepareFile 读字节窗口有忙态（handleFiles try/finally 成对置位）', () => {

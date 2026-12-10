@@ -133,9 +133,9 @@ test('P3 后端：进度迁移在 CAS 后 / 删章正文在 CAS 后 / tagsMerge 
   assert.match(tBody, /const failed = targets\.length - patches\.size;/, '必须统计 meta 写失败数');
   assert.match(tBody, /hit\.length - targets\.length \+ failed/, '失败书必须加回 remaining');
   // P3-f：opds 排序两侧口径一致
-  const o = src.indexOf('async function opdsCatalog(');
-  // 2026-12-03：函数里加了边缘缓存那一段，固定 1600 字符窗已经装不到排序比较器了。
-  // 改成切到文件尾的 export（opdsCatalog 是该文件最后一个函数），加注释也不会再击穿。
+  // 2026-12-10：排序在目录/搜索共用的 feedResponse 里（opdsCatalog 只剩转调）。
+  const o = src.indexOf('async function feedResponse(');
+  assert.ok(o > 0, '必须存在 feedResponse');
   const oEnd = src.indexOf('\nexport {', o);
   const oBody = src.slice(o, oEnd > o ? oEnd : o + 6000);
   assert.match(oBody, /safeTs\(b\) - safeTs\(a\)/,

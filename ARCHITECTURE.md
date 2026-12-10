@@ -39,7 +39,7 @@ public/
   css/style.css (1,264) 设计令牌化完毕（--accent 等），断点两套：移动 / ≥900px 桌面
 scripts/dev-server.mjs  本地 :8088，自动读 .dev.vars；R2NOVEL_DATA=<不含斜杠的相对名> 换数据目录
 scripts/verify-deploy.mjs 部署后核验：拉生产静态文件与仓库哈希比对（CI 最后一步自动跑）
-test/                   725 项单测（64 文件；index-shards.test.mjs = 分片专项；mobile-reader.test.mjs = 手机阅读器 P0–P2；ui-polish-2026-12-06.test.mjs = UI 收口；ui-filter-responsive.test.mjs = 筛选响应式；ui-card-2026-12-06.test.mjs = 桌面卡四标签/左下星标；trash-backup.test.mjs = 索引备份清理；_dom-stub.mjs = 前端 UI 模块的零依赖 DOM 桩）；.ui-tests/（gitignored）多套 Playwright 回归
+test/                   746 项单测（65 文件；opds-2026-12-10.test.mjs = OPDS ETag/304·搜索·封面·长书原件兜底；index-shards.test.mjs = 分片专项；mobile-reader.test.mjs = 手机阅读器 P0–P2；ui-polish-2026-12-06.test.mjs = UI 收口；ui-filter-responsive.test.mjs = 筛选响应式；ui-card-2026-12-06.test.mjs = 桌面卡四标签/左下星标；trash-backup.test.mjs = 索引备份清理；_dom-stub.mjs = 前端 UI 模块的零依赖 DOM 桩）；.ui-tests/（gitignored）多套 Playwright 回归
 数据布局（R2）: meta/idx/{root,s<N>}.json(+.bak) 书架索引 v2 分片 + meta/<id>.json + meta/sec/st/<id> + text/<id>/<key>.txt
                 + raw/<id>.txt + progress/<id>.json + meta/trash.json + meta/index.json(v1 冻结快照)
 ```
@@ -228,8 +228,25 @@ test/                   725 项单测（64 文件；index-shards.test.mjs = 分�
   1.4ms（整 handler 口径，本端点增量仅 0.2–0.3ms）；任何写后片 etag 变 → 指纹变 → 下次必 miss
   照常对账。★ 两条例外纪律：**headEtag 抛错必须降级成 miss**（少一次命中只是慢，抛上去是书架
   500）；**fp 为 null 时把槽置空而不是存 null 指纹**（否则顶掉上一份有效槽，白多一次全量）。
-  ★ 别顺手给 OPDS 加同样指纹：它 miss 是 1+K 次 get，再加 K 次 head = 1+2K，40 片时 81 > 50
-  子请求硬顶。books 能加，是因为命中把原本那 K 次 get 换成了 K 次 head，操作数不变
+  ★ **OPDS 刻意不加指纹**（2026-12-10 实现后又撤掉）：指纹是「每个请求」的固定成本
+  （K 次 head + 1 次 list），而 Calibre/ReadEra 这类轮询客户端根本不发 `If-None-Match` ——
+  给它们加 1 个 RTT 换一个用不上的 304，方向是错的。OPDS 改用**响应体内容哈希**当 ETag：
+  拼完 XML 再算（37KB ≈ 0.1ms），304 省的是带宽，不省读；省读靠 60s 边缘缓存
+- **长书（>40 章）只能靠上传原件兜底，不能现场拼**（2026-12-10）：逐章流式导出 1 章 = 1 子请求，
+  40 章就是 40 次读 + 鉴权/索引，贴着 50 硬顶。整本拼接的 CPU 又是几十到上百毫秒（600 万字），
+  远超免费版 10ms —— `waitUntil` 也算同一个请求的预算，不是免费后台。唯一可行路径是
+  **流式转发** `raw/<id>.txt`（上传时客户端本来就有全文，0 Worker CPU）。★ 别想着「首次请求时
+  后台拼好下次用」：拼装本身就会把那个请求打死。★ **也不许 `getBytes` 整块读再吐**：50MB 原件
+  复制一次就是几十毫秒 CPU（本机实测 5MB 整块 62.8ms vs 流式 handler 6.9ms，且后者几乎全是
+  I/O 等待）——只把首块（≈64KB）过一遍编码探测，其余原样 pipe。短书（≤40 章）必须继续走站内
+  正文，那是清洗后的干净版；原件是脏版（水印/广告、不含站内编辑），只能当长书的降级通道
+- **原件下载必须探测编码并剥 BOM**：`raw/` 是客户端原文件字节，中文 TXT 大量是 GBK。
+  标错 charset 的后果是整本乱码，比 409 更难排查。探测顺序 BOM(UTF-8/UTF-16LE/BE) →
+  `new TextDecoder('utf-8',{fatal:true}).decode(head,{stream:true})` → 兜底 gbk。
+  ★ `{stream:true}` 不能省：4KB 很可能切在多字节字符中间，不带它 fatal 会因「尾部序列不完整」
+  抛错，把合法 UTF-8 误判成 GBK（3 字节汉字被切成 2+1 时必现）
+  ★ 验 BOM 剥离**不能用 `Response.text()`**：它的解码器会自动吞 BOM，剥不剥都看不出来；
+  必须 `arrayBuffer()` 看字节长度
 - **指纹有子请求预算上限 `FP_MAX_SHARDS = 22`，超了就整体放弃（fp=null）**：命中 1+K、miss
   1+2K，再加 ≤2 次 Cache API；1+2K+2 ≤ 46 ⇒ K ≤ 22（≈5500 本）。**miss 路径的 1+2K 是本轮引入的
   真实代价**（原来只有 1+K），不设这条线，K>24 的库第一次读就会撞 50 硬顶报错。单测把
@@ -259,8 +276,24 @@ test/                   725 项单测（64 文件；index-shards.test.mjs = 分�
   循环自己的 begin 会把登出刚设的闩锁清掉。且 `disposeUpload()` 必须排在
   `await offline.clearAll()` **之前**（那个 await 是三次 IDB 事务，窗口内会话还活着）
 - **Cache API 的副本带的是 `max-age`（不带就存不进去），命中时不许原样 return**：OPDS 的
-  `cache.match()` 结果必须重包一层 `no-store` 再给客户端，否则私人书目被浏览器/中间层留 60s。
-  ⚠️ 重包时用模块级 `OPDS_CT`，别引用函数体后面才声明的局部常量（命中路径会先求值 → TDZ 500）
+  `cache.match()` 结果必须重包一层 `private, no-cache` 再给客户端（2026-12-10 从 no-store 放松，
+  理由与书架相同：no-store 让客户端不存响应，ETag/304 就永远不触发），否则私人书目被浏览器/
+  中间层留 60s。⚠️ 重包时用模块级 `OPDS_CT`，别引用函数体后面才声明的局部常量（命中路径会先
+  求值 → TDZ 500）
+- **OPDS 的 ETag 是内容哈希，不是指纹**（2026-12-10）：`etag = sha256(xml)`，body 一致必同值，
+  页码/搜索词已经体现在 body 里，**不需要 salt**（也就不存在「salt 漏了某一维」的坑）。
+  代价：未命中边缘缓存时，304 仍要读索引拼 XML（省带宽不省 CPU）；命中缓存副本则靠副本里
+  带回来的 ETag 直接 304，连索引都不读。
+  ⚠️ 别把 ETag 拼成「指纹 + salt」：salt 里放中文（搜索词）会让 `new Response(..., { headers })`
+  抛 ByteString 转换错误，表现是「一搜索就 502」；而且指纹方案会给每个非条件请求加 K 次 head
+- **`/opds/search` 与 `/cover/<id>.svg` 必须进 `run_worker_first` 与 SW 白名单**：漏了前者，
+  搜索请求直达 ASSETS 吃 404（阅读器把「没有搜索」理解成服务端故障）；漏了后者，封面全裂。
+  SW 里 `/opds` 用「等于 + startsWith('/opds/')」两种判据，单写 `=== '/opds/'` 覆盖不到搜索
+- **封面只由书名/作者决定，必须鉴权**：草稿/更新中/已软删的书一律 404（否则等于泄露书名）。
+  ⚠️ 色相派生不能用 `h*31+c`：顺序 id（c1/c2/c3）取模后几乎同色（实测 238/239/240），
+  书架一排像同一个模板。用 FNV-1a + 两轮雪崩
+- **Basic 鉴权的 isolate 记忆只给封面开**：一次同步要拉 100 张封面，每张 4 次 R2 读写纯属浪费；
+  但目录/导出必须保持「锁定期内正确口令也 429」的语义（`api.test` 钉着），不能一起开
 - **章节编辑器关窗（Esc/点遮罩）不受 `ceApplyLock` 约束**：有写在飞时不能立刻 `loadShelf`
   （读到的是写之前的摘要，还会抢在失败之前弹「已保存」）。`ceCollectWhenIdle()` 等锁归零再收，
   延后路径走 `quiet` 模式、不弹提示
@@ -328,7 +361,7 @@ npm run check          # 门禁一次跑完五段，任一有问题即 CHECK_FAI
 #      必须完全相同（任一端漏实现一个原语，症状是测试静默失真、零覆盖）
 #   ⑤ SW SHELL 双向比对（SHELL_OK）：public/ 全部静态资源必须在 SHELL 预缓存清单里
 #      （SW MISSING），SHELL 条目必须真实存在（SW UNKNOWN）——手写清单漂移在此被拦
-npm test               # 725 项单测（含 index-shards 分片专项、mobile-reader 手机阅读器、cleaner 清洗（含水印可读性判据）、editor-ui 章节编辑器 DOM 桩回归、ui-polish UI 收口、ui-filter-responsive 筛选响应式、ui-card-2026-12-06 桌面卡四标签/左下星标、trash-backup 索引备份清理）
+npm test               # 746 项单测（含 index-shards 分片专项、opds-2026-12-10 OPDS ETag/搜索/封面/长书兜底、mobile-reader 手机阅读器、cleaner 清洗（含水印可读性判据）、editor-ui 章节编辑器 DOM 桩回归、ui-polish UI 收口、ui-filter-responsive 筛选响应式、ui-card-2026-12-06 桌面卡四标签/左下星标、trash-backup 索引备份清理）
 # UI 回归（每套独立数据目录、串行跑）：一条命令 `.ui-tests/run-full-regression.sh`
 #   （启服 + 冒烟 + 21 套 UI 同一进程树；⚠️ 沙箱守卫会拦「一次删 >50 文件」，`data-*` 上千文件必撞
 #    → 需 CODEBUDDY_SAFE_DELETE_ENABLED=0。该变量写在脚本**内部 export 无效**（守卫在工具层看

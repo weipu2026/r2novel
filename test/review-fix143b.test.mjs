@@ -249,8 +249,11 @@ test('P2-4 残留扫描的 list 页数必须在发起前按剩余预算裁剪', 
 
 test('P2-5 OPDS 目录必须有子请求预算护栏（48 分片 ≈2.4 万本时 2+48 > 50）', () => {
   const src = routerSrc();
-  const i = src.indexOf('async function opdsCatalog(');
-  const body = src.slice(i, i + 1600);
+  // 2026-12-10：目录与搜索共用 feedResponse（ETag/304 + 搜索必须走同一条预算护栏），
+  // 断言点跟着搬；opdsCatalog 只剩一行转调。
+  const i = src.indexOf('async function feedResponse(');
+  assert.ok(i > 0, '必须存在目录/搜索共用的 feedResponse');
+  const body = src.slice(i, i + 1800);
   assert.match(body, /Number\(probed\.shards\) > 40/, '必须按分片数设阈值');
   assert.match(body, /return json\(\{ error: '书库过大/, '超阈值回 409 + 指引，而不是抛到 Worker 顶层');
 });

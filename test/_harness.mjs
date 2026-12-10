@@ -221,10 +221,14 @@ export async function writeIdxBooks(store, books) {
 /** 子请求计数器：包一层 store，统计 get/put/list 次数。
  * Cloudflare 单请求 50 子请求硬顶是结构性约束，只有**数**才能证明「开销与书库规模无关」。 */
 export function countStore(base) {
-  const c = { get: 0, put: 0, list: 0, head: 0 };
+  // bytes/open 单独计数，**不合并进 get**：既有用例大量断言 `_count.get === N`（只算 getText），
+  // 把 getBytes/openRead 混进去会让几十条断言同时漂移。要统计它们就用 _count.bytes / _count.open。
+  const c = { get: 0, put: 0, list: 0, head: 0, bytes: 0, open: 0 };
   return {
     ...base,
     getText: (k) => { c.get++; return base.getText(k); },
+    getBytes: (k) => { c.bytes++; return base.getBytes(k); },
+    openRead: (k) => { c.open++; return base.openRead(k); },
     putText: (k, v) => { c.put++; return base.putText(k, v); },
     list: (p, m, cur) => { c.list++; return base.list(p, m, cur); },
     headEtag: (k) => { c.head++; return base.headEtag(k); },

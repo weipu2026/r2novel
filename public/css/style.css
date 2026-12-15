@@ -604,8 +604,16 @@ li.pv-add .pv-btn { width: 100%; text-align: center; color: var(--accent); borde
   color: var(--read-fg);
   border-radius: var(--r-lg); padding: 10px 14px 14px;
   box-shadow: var(--sh-up), inset 0 0 0 1px rgba(127,127,127,.16);
-  animation: slideup var(--t-base) ease-out;
+  /* 面板靠 translateX(-50%) 居中，不能复用 slideup（它的 to{transform:none} 会在动画期间
+     抹掉 -50%：面板先跑到屏幕右半边、动画结束才瞬间跳回中间，看起来像「突然拉宽」）。
+     这条 keyframes 把水平位移一路带着。 */
+  animation: ppIn var(--t-base) ease-out;
 }
+@keyframes ppIn {
+  from { transform: translate(-50%, 24px); opacity: .4; }
+  to { transform: translate(-50%, 0); opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) { .pref-panel { animation: none; } }
 .pp-head {
   display: flex; align-items: center; justify-content: space-between;
   padding-bottom: 8px; border-bottom: 1px solid rgba(127,127,127,.2);

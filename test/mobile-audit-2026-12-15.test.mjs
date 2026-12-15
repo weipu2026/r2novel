@@ -135,6 +135,19 @@ test('触屏进度线不渲染时不再逐帧写宽度', () => {
   );
 });
 
+test('阅读设置面板开场不丢水平居中：不复用 slideup', () => {
+  const panel = /\.pref-panel \{([\s\S]*?)\n\}/.exec(css);
+  assert.ok(panel, '找不到 .pref-panel 规则');
+  assert.match(panel[1], /animation: ppIn var\(--t-base\) ease-out;/, '面板应使用专用 ppIn');
+  assert.doesNotMatch(panel[1], /animation: slideup/, 'slideup 的 to{transform:none} 会抹掉 translateX(-50%)，开场先跑右半边再瞬跳');
+  assert.match(
+    css,
+    /@keyframes ppIn \{\s*from \{ transform: translate\(-50%, 24px\); opacity: \.4; \}\s*to \{ transform: translate\(-50%, 0\); opacity: 1; \}/,
+    'ppIn 必须一路带着 -50% 的水平居中'
+  );
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{ \.pref-panel \{ animation: none; \} \}/, '减少动效下应直接不播');
+});
+
 test('fitCardTitles 手机端不再遍历每张卡做无效 classList.remove', () => {
   const body = /function fitCardTitles\(\) \{([\s\S]*?)\n\}/.exec(app);
   assert.ok(body, '找不到 fitCardTitles');

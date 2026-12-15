@@ -10,7 +10,8 @@
  *   ③ 点到按钮/链接/输入框不翻页；
  *   ④ 正在选字、或浮层刚被这一下收起时，不翻页；
  *   ⑤ 换章加载中（renderPending）不再翻，防连点连推两章；
- *   ⑥ 章首/章末越界时翻到相邻章（章末→下一章首屏，章首→上一章末屏），不再「点了没反应」。
+ *   ⑥ 章首/章末越界时翻到相邻章（章末→下一章首屏，章首→上一章末屏），不再「点了没反应」；
+ *   ⑦ 可在阅读设置里关掉（tapPage=false），关掉后恢复上下滑动、不接管双击缩放。
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -32,6 +33,11 @@ test('轻点翻页只在触屏生效：coarse 或 touch，桌面鼠标点击正�
     js,
     /if \(!mqCoarse\(\) && e\.pointerType !== 'touch'\) return;/,
     '缺设备判断：桌面鼠标拖选文字后松手也会派发 click，会连带翻一屏'
+  );
+  assert.match(
+    js,
+    /if \(state\.pref\.tapPage === false\) return;/,
+    '设置里关掉触屏翻页后仍会翻屏：开关必须在这一步生效'
   );
 });
 
@@ -108,9 +114,28 @@ test('关闭双击缩放：正文区 touch-action: manipulation，连点才是�
   const css = read('public/css/style.css');
   const block = /#readScroll \{([^}]*)\}/.exec(css);
   assert.ok(block, '找不到 #readScroll 规则');
+  assert.doesNotMatch(block[1], /touch-action:/, '基础规则不应无条件关双击缩放：关掉轻点翻页后要能双击放大');
   assert.match(
-    block[1],
-    /touch-action: manipulation;/,
-    '不关双击缩放，快速点两下会放大页面而不是翻两屏；manipulation 不影响滚动与捏合缩放'
+    css,
+    /#readScroll\.tap-page \{ touch-action: manipulation; \}/,
+    '开启轻点翻页时必须关双击缩放；manipulation 不影响滚动与捏合缩放'
   );
+});
+
+test('触屏翻页可关：设置项默认开、可持久化、并同步正文区的 tap-page 类', () => {
+  const js = read('public/js/reader.js');
+  const html = read('public/index.html');
+  assert.match(js, /tapPage: true/, '默认值必须是开（保持现有轻点翻页手感）');
+  assert.match(html, /id="ppTap" type="checkbox"/, '阅读设置里缺「触屏轻点翻页」开关');
+  assert.match(html, /class="pp-switch"/, '开关的视觉层应是 span：iOS 不给 input 渲染伪元素');
+  assert.match(read('public/css/style.css'), /\.pp-toggle input:checked \+ \.pp-switch \{ background: var\(--accent\); \}/, '开关开启态没有高亮');
+  assert.match(js, /ppTap: root\.querySelector\('#ppTap'\)/, '开关没有进入 els');
+  assert.match(
+    js,
+    /els\.ppTap\.addEventListener\('change', \(\) => setTapPage\(els\.ppTap\.checked\)\)/,
+    '开关没有绑定 change'
+  );
+  assert.match(js, /function setTapPage\(on\) \{\s*state\.pref\.tapPage = !!on;\s*savePref\(\);/, '开关没有落盘');
+  assert.match(js, /els\.ppTap\.checked = tapPage;/, '开着设置面板时开关状态没有回显');
+  assert.match(js, /els\.scroll\.classList\.toggle\('tap-page', tapPage\);/, '正文区没有跟随开关切换 tap-page');
 });

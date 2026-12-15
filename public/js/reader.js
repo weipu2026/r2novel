@@ -44,7 +44,9 @@ const CACHE_MAX = 40; // 内存章缓存条数上限（LRU，防千章书无限�
 const CACHE_MAX_CHARS = 4 * 1024 * 1024; // 总字符上限（P3-15）：40 章 × 单章 2 MB 的条数上限 = 80 MB 常驻
 
 function defaultPref() {
-  return { fs: 18, lh: 1.95, theme: 'paper', ff: 'serif' };
+  // tapPage：触屏轻点正文翻一屏（默认开）。关掉后恢复纯上下滑动，
+  // 点击正文只负责收起浮层 —— 每个人翻页习惯不同，开关留在阅读设置里。
+  return { fs: 18, lh: 1.95, theme: 'paper', ff: 'serif', tapPage: true };
 }
 
 /* ---------- DOM ---------- */
@@ -119,6 +121,7 @@ export function bindReader(root, navCb, openedCb = null) {
     ppFsRange: root.querySelector('#ppFsRange'),
     ppFsMinus: root.querySelector('#ppFsMinus'),
     ppFsPlus: root.querySelector('#ppFsPlus'),
+    ppTap: root.querySelector('#ppTap'),
     ppLhRange: root.querySelector('#ppLhRange'),
     ppFonts: root.querySelector('#ppFonts'),
     ppThemes: root.querySelector('#ppThemes'),
@@ -203,6 +206,8 @@ export function bindReader(root, navCb, openedCb = null) {
   // 触屏上滑杆只有 16px 高、拖不准：两端各给一个 ±1 的步进按钮（与滑杆同一份状态）。
   if (els.ppFsMinus) els.ppFsMinus.addEventListener('click', () => setFontSize(state.pref.fs - 1));
   if (els.ppFsPlus) els.ppFsPlus.addEventListener('click', () => setFontSize(state.pref.fs + 1));
+  // 触屏翻页开关：只改一个布尔偏好，点击处理器每次现读，不需要重绑事件。
+  if (els.ppTap) els.ppTap.addEventListener('change', () => setTapPage(els.ppTap.checked));
   if (els.ppLhRange) {
     bindRangeAnchor(els.ppLhRange);
     els.ppLhRange.addEventListener('input', () => setLineHeight(els.ppLhRange.value));
@@ -224,6 +229,9 @@ export function bindReader(root, navCb, openedCb = null) {
     closeMore();
     if (els.prefPanel && !els.prefPanel.classList.contains('hidden')) closePref();
     if (hadLayer) return;
+    // 设置里关掉「触屏轻点翻页」：回到纯上下滑动。点击正文仍然只负责收起浮层（上面已做），
+    // 不再翻屏、也不接管双击缩放（touch-action 只在 .tap-page 上关）。
+    if (state.pref.tapPage === false) return;
     // 触屏轻点翻页：左侧 22% 上一页，其余区域下一页（拇指落在哪都能前进，回退留一条窄边）。
     // 只在触屏生效：桌面鼠标点击正文维持原样（没有「点一下跳一屏」的预期，
     // 且拖选文字后松手也会派发 click，容易误翻）。滚动不会产生 click，天然不冲突。
@@ -992,6 +1000,10 @@ function applyPref() {
   // 用户看到「滑杆 24 / 正文 24 / 数字 18」三者不一致，须关掉面板再开才刷新。
   if (els.ppFs) els.ppFs.textContent = state.pref.fs;
   if (els.ppLh) els.ppLh.textContent = state.pref.lh.toFixed(2);
+  // 触屏翻页：开关状态与正文区的 tap-page 类必须同源（关掉后双击缩放也一并恢复）。
+  const tapPage = state.pref.tapPage !== false;
+  if (els.ppTap) els.ppTap.checked = tapPage;
+  els.scroll.classList.toggle('tap-page', tapPage);
   if (appliedTheme !== state.pref.theme) {
     appliedTheme = state.pref.theme;
     renderPrefPanel();
@@ -1046,6 +1058,13 @@ function setLineHeight(v) {
   applyTypography(() => {
     state.pref.lh = Math.round(Math.min(LH_MAX, Math.max(LH_MIN, n)) * 100) / 100;
   });
+}
+
+/** 触屏轻点翻页开关（默认开）。关掉后恢复上下滑动阅读，偏好随其他阅读设置一起落盘。 */
+function setTapPage(on) {
+  state.pref.tapPage = !!on;
+  savePref();
+  applyPref();
 }
 
 function setTheme(key) {

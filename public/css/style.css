@@ -479,11 +479,12 @@ li.pv-add .pv-btn { width: 100%; text-align: center; color: var(--accent); borde
   position: fixed; top: calc(44px + env(safe-area-inset-top)); bottom: calc(46px + env(safe-area-inset-bottom)); left: 0; right: 0;
   overflow-y: auto; -webkit-overflow-scrolling: touch;
   overscroll-behavior-y: contain; /* 手机在章首继续下拉时不要触发页面级下拉刷新 */
-  /* 触屏轻点翻页依赖连续 tap：不关掉双击缩放的话，快速点两下会变成放大页面而不是翻两屏。
-     manipulation 只禁双击缩放，滚动/捏合缩放照旧（= pan-x pan-y pinch-zoom）。 */
-  touch-action: manipulation;
   background: var(--read-bg); color: var(--read-fg);
 }
+/* 触屏轻点翻页依赖连续 tap：不关掉双击缩放的话，快速点两下会变成放大页面而不是翻两屏。
+   manipulation 只禁双击缩放，滚动/捏合缩放照旧（= pan-x pan-y pinch-zoom）。
+   只在开启「触屏轻点翻页」时挂上：关掉后回到纯上下滑动，双击缩放也随之恢复。 */
+#readScroll.tap-page { touch-action: manipulation; }
 #readArt {
   max-width: 40em; margin: 0 auto; padding: 22px 18px 40px;
   font-family: Georgia, "Songti SC", "SimSun", "Noto Serif CJK SC", serif;
@@ -628,6 +629,27 @@ li.pv-add .pv-btn { width: 100%; text-align: center; color: var(--accent); borde
   background: transparent; color: inherit; font-size: var(--fz-sm); line-height: 1; cursor: pointer;
 }
 .pp-step:disabled { opacity: .35; cursor: not-allowed; }
+/* 触屏翻页开关：整行是 label（点文字也能切），右侧是胶囊开关。
+   开关本身是 span（input 只做无障碍/状态），避免 iOS 不给 input 渲染伪元素。 */
+.pp-toggle { position: relative; cursor: pointer; }
+.pp-tap { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.pp-tap-t { font-size: var(--fz-sm); }
+.pp-tap em { font-style: normal; font-size: var(--fz-2xs); opacity: .55; }
+.pp-toggle input {
+  position: absolute; width: 1px; height: 1px; margin: 0; opacity: 0; pointer-events: none;
+}
+.pp-switch {
+  flex: none; width: 40px; height: 24px; border-radius: 999px; position: relative;
+  background: rgba(127,127,127,.35); transition: background var(--t-fast) ease;
+}
+.pp-switch::after {
+  content: ''; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px;
+  border-radius: 50%; background: #fff; transition: transform var(--t-fast) ease;
+}
+.pp-toggle input:checked + .pp-switch { background: var(--accent); }
+.pp-toggle input:checked + .pp-switch::after { transform: translateX(16px); }
+.pp-toggle input:focus-visible + .pp-switch { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (pointer: coarse) { .pp-toggle { min-height: 44px; } }
 @media (pointer: coarse) {
   .pp-head button, .pp-font, .pp-theme, .pp-step { position: relative; }
   .pp-head button::after { content: ''; position: absolute; inset: -8px -6px; }

@@ -4,6 +4,18 @@
 
 ---
 
+## 2026-12-15 · 阅读设置新增「触屏轻点翻页」开关（工作区，待发布）
+
+| 项 | 内容 |
+|---|---|
+| 设置 | Aa 面板新增「翻页 · 触屏轻点翻页」开关（胶囊，默认开）。关闭后回到纯上下滑动，点击正文只负责收起浮层；不再翻屏，也不再接管双击缩放（`touch-action` 只在 `.tap-page` 上关） |
+| 持久化 | 与字号/行距/主题同一份 `local.getPref()`，按设备保存；刷新、重开书后回显 |
+| 实现 | `defaultPref().tapPage = true`；`applyPref` 同步开关与 `#readScroll.tap-page`；点击处理器在设备判断前读 `state.pref.tapPage === false` 早退 |
+| 实测 | 390：面板 277px、开关行 44、开关 40×24；开启时点击前进 158px；关闭后 scrollTop 不动、`touch-action:auto`、双击缩放恢复；关掉后刷新重开仍为关；320 面板 301px 无溢出 |
+| 测试 | `reader-tap` 增至 8 项（默认值、绑定、落盘、开关/class 同步、touch-action 只在 tap-page）；全量 770 项中 766 通过（4 项 deploy-precheck 为 Windows 无 bash 的既有限制）；`npm run check` 六段全绿 |
+
+---
+
 ## 2026-12-15 · 手机端全量审计：15 项修复（工作区，待发布）
 
 | 项 | 内容 |
@@ -19,7 +31,7 @@
 | 平板 | 新增 600–899 两列（768 实测 362×2、gap 12），删掉 ≤480 的重复两列死规则 |
 | 滚动 | `.shelf-body` 加 `overscroll-behavior-y:contain`；筛选横向渐隐 10→18px，只在 320 这类单行滚动档生效（390/430 换行、无 mask） |
 | 清理 | 删 `drawer` 死分支；`fitCardTitles` 手机端提前返回，只摘 `.two-line` / `.stats-omit-chapters` 钩子，不再逐卡无效 remove |
-| 测试 | 新增 `mobile-audit-2026-12-15.test.mjs` 12 项、重写 `reader-tap-2026-12-15.test.mjs` 7 项；`review-fix145` 的 goto 锚点改为容忍新增比例参数；全量 769 项中 765 通过（4 项 deploy-precheck 为 Windows 无 bash 的既有限制）；`npm run check` 六段全绿 |
+| 测试 | 新增 `mobile-audit-2026-12-15.test.mjs` 12 项、重写 `reader-tap-2026-12-15.test.mjs` 7 项（加翻页开关后为 8 项）；`review-fix145` 的 goto 锚点改为容忍新增比例参数；全量 770 项中 766 通过（4 项 deploy-precheck 为 Windows 无 bash 的既有限制）；`npm run check` 六段全绿 |
 | 实测 | 390×780 触屏：批量三行栏、Aa 面板、章首回上一章末屏、目录 44px、上传 16px + 吸底、编辑器换行；320 无横向溢出；768 两列；844×390 操作单可滚 |
 
 ---

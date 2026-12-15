@@ -657,7 +657,9 @@ test('P2-3 reader 内 401 三处收敛到 sessionExpired（下载/导出/goto �
   const ex = r.indexOf('async function exportCurrentText(');
   const exBody = r.slice(ex, r.indexOf('\nasync function', ex + 10));
   assert.match(exBody, /if \(e instanceof ApiError && e\.status === 401\) \{\s*\n\s*sessionExpired\(\);\s*\n\s*return;/, '导出 401 → 收敛');
-  const gt = r.indexOf('function goto(idx)');
+  // 2026-12-15：goto 增加落点比例参数（触屏越界回退要用到章末），锚点必须容忍额外形参
+  const gt = r.search(/function goto\(idx[,)]/);
+  assert.ok(gt > 0, '找不到 goto 定义');
   const gtBody = r.slice(gt, r.indexOf('\nfunction', gt + 10));
   assert.match(gtBody, /if \(e instanceof ApiError && e\.status === 401\) sessionExpired\(\);/, '翻章 401 → 收敛（中文提示 + 收敛，与 loadChapter 范式一致）');
 });

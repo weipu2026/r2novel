@@ -961,11 +961,17 @@ function fitCardTitles() {
   if (!grid || typeof window === 'undefined') return;
   const desktop =
     typeof window.matchMedia === 'function' && window.matchMedia('(min-width: 900px)').matches;
+  // 手机列表不做折行测量（只显示一行、由 ellipsis 截断）：只摘掉桌面遗留的降档钩子。
+  // 旧实现仍然遍历每张卡做一次 classList.remove 再 continue，纯属 N 次无效写。
+  if (!desktop) {
+    for (const em of grid.querySelectorAll('.card-info em.two-line')) em.classList.remove('two-line');
+    for (const stats of grid.querySelectorAll('.card-stats.stats-omit-chapters')) stats.classList.remove('stats-omit-chapters');
+    return;
+  }
   const titles = grid.querySelectorAll('.card-info em');
   for (const em of titles) {
     // 必须先按默认字号量：保留 .two-line 会把字号降档，折行数可能因此变化。
     em.classList.remove('two-line');
-    if (!desktop) continue;
     const text = em.querySelector('.card-title-text');
     if (!text) continue;
     const cs = getComputedStyle(text);
@@ -979,7 +985,6 @@ function fitCardTitles() {
   const statList = grid.querySelectorAll('.card-stats');
   for (const stats of statList) {
     stats.classList.remove('stats-omit-chapters');
-    if (!desktop) continue;
     const chapters = stats.querySelector('.card-stats-chapters');
     if (!chapters) continue;
     if (chapters.clientWidth > 0 && chapters.clientWidth < 16 && chapters.scrollWidth > chapters.clientWidth + 1) {

@@ -67,14 +67,21 @@ test('P1：目录支持章名搜索与第 N 章跳转，空结果不抛错', () 
   assert.match(reader, /addEventListener\('keydown'[\s\S]{0,160}Enter/, '目录搜索没有回车跳转');
 });
 
-test('P1：字号/行距调整锚定章内比例，不再用旧的 A−/A＋', () => {
+test('P1：字号/行距调整锚定章内比例；字号步进按钮只在设置面板', () => {
   assert.ok(!/function setFont\(/.test(reader), '旧 setFont 残留');
   assert.match(reader, /function applyTypography\(mutator\)/, '缺少统一排版应用');
   assert.match(reader, /function bindRangeAnchor\(el\)/, '滑杆没有锚定');
   assert.match(reader, /restoreReadingAnchor\(anchor\)/, '调整后没有恢复阅读位置');
   assert.match(reader, /bindRangeAnchor\(els\.ppFsRange\)/, '字号滑杆未绑定');
   assert.match(reader, /bindRangeAnchor\(els\.ppLhRange\)/, '行距滑杆未绑定');
-  assert.ok(!/A−|A\+|fontDown|fontUp/.test(html), '旧字号按钮仍在 DOM');
+  // A−/A+ 是 Aa 面板里给触屏补的步进按钮（滑杆 16px 高拖不准），底栏仍只保留四控件。
+  const bar = html.slice(html.indexOf('<div class="read-bar">'), html.indexOf('<div id="prefPanel"'));
+  assert.ok(!/A−|A\+|fontDown|fontUp/.test(bar), '底栏不应再放字号按钮');
+  const panel = html.slice(html.indexOf('<div id="prefPanel"'), html.indexOf('<div id="readTip"'));
+  assert.match(panel, /id="ppFsMinus"/, 'Aa 面板缺 A− 步进');
+  assert.match(panel, /id="ppFsPlus"/, 'Aa 面板缺 A+ 步进');
+  assert.match(reader, /els\.ppFsMinus\.addEventListener\('click'/, 'A− 未绑定');
+  assert.match(reader, /els\.ppFsPlus\.addEventListener\('click'/, 'A+ 未绑定');
 });
 
 test('P1：手机底栏收敛为四控件，低频动作收进更多菜单', () => {

@@ -54,6 +54,7 @@ let onExpire = null; // 会话过期收敛回调（app.js 注入）—— reader
 let onShowView = null; // 视图切换出口（app.js 注入，P1-4）—— 同上，避免环依赖
 let onOpened = null; // 阅读页已经揭出（app.js 注入）：系统返回键要立刻有历史层可消费
 const mqDesktop = () => matchMedia('(min-width: 900px)').matches;
+const mqCoarse = () => matchMedia('(pointer: coarse)').matches; // 触屏：轻点翻页/进度线不渲染同一条判据
 
 let flushBound = false;
 
@@ -116,6 +117,8 @@ export function bindReader(root, navCb, openedCb = null) {
     ppFs: root.querySelector('#ppFs'),
     ppLh: root.querySelector('#ppLh'),
     ppFsRange: root.querySelector('#ppFsRange'),
+    ppFsMinus: root.querySelector('#ppFsMinus'),
+    ppFsPlus: root.querySelector('#ppFsPlus'),
     ppLhRange: root.querySelector('#ppLhRange'),
     ppFonts: root.querySelector('#ppFonts'),
     ppThemes: root.querySelector('#ppThemes'),
@@ -197,22 +200,48 @@ export function bindReader(root, navCb, openedCb = null) {
     bindRangeAnchor(els.ppFsRange);
     els.ppFsRange.addEventListener('input', () => setFontSize(els.ppFsRange.value));
   }
+  // 触屏上滑杆只有 16px 高、拖不准：两端各给一个 ±1 的步进按钮（与滑杆同一份状态）。
+  if (els.ppFsMinus) els.ppFsMinus.addEventListener('click', () => setFontSize(state.pref.fs - 1));
+  if (els.ppFsPlus) els.ppFsPlus.addEventListener('click', () => setFontSize(state.pref.fs + 1));
   if (els.ppLhRange) {
     bindRangeAnchor(els.ppLhRange);
     els.ppLhRange.addEventListener('input', () => setLineHeight(els.ppLhRange.value));
   }
   bindProgLine();
-  // 点正文：只用于关掉设置浮层 / 更多菜单。
+  // 点正文：关掉设置浮层 / 更多菜单；触屏设备再顺手翻一页。
   // 工具栏已改为常驻，不再轻点隐藏/唤出——原实现把 fixed 工具栏 translateY 滑出屏幕，
   // 但正文区 #readScroll 的 top/bottom 是写死的，滑走后上下反而露出与正文不同色的两条
   // 底带，正文区一点没变大：视觉脏、纯亏。详见 css 里 .read-top/.read-bar 处注释。
   els.scroll.addEventListener('click', (e) => {
     // 点到交互元素（按钮/输入框/选择区）不算「轻点正文」
     if (e.target.closest && e.target.closest('button, a, input, textarea, select, .ch-retry')) return;
+    // 浮层开着时，这一下只负责收起浮层：不能再顺手翻页，否则「关面板」会带着跳一屏。
+    // drawer 也计入（它是全屏层，理论上点不到正文；算进来是为了将来改成半屏抽屉时不漏）。
+    const hadLayer =
+      (els.more && !els.more.classList.contains('hidden')) ||
+      (els.prefPanel && !els.prefPanel.classList.contains('hidden')) ||
+      (els.drawer && !els.drawer.classList.contains('hidden'));
     closeMore();
-    if (!els.prefPanel.classList.contains('hidden') || !els.drawer.classList.contains('hidden')) {
-      closePref();
-    }
+    if (els.prefPanel && !els.prefPanel.classList.contains('hidden')) closePref();
+    if (hadLayer) return;
+    // 触屏轻点翻页：左侧 22% 上一页，其余区域下一页（拇指落在哪都能前进，回退留一条窄边）。
+    // 只在触屏生效：桌面鼠标点击正文维持原样（没有「点一下跳一屏」的预期，
+    // 且拖选文字后松手也会派发 click，容易误翻）。滚动不会产生 click，天然不冲突。
+    if (!mqCoarse() && e.pointerType !== 'touch') return;
+    // 正在换章加载：此刻 art 里还是旧章/占位，连点会把 state.cur 连着推两章。
+    if (state.renderPending) return;
+    const sel = window.getSelection && window.getSelection();
+    if (sel && !sel.isCollapsed && String(sel).trim()) return; // 正在选字/复制：不翻页
+    const r = els.scroll.getBoundingClientRect();
+    const back = e.clientX - r.left < r.width * 0.22;
+    const el = els.scroll;
+    const atTop = el.scrollTop <= 1;
+    const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
+    // 章首/章末的轻点不再「点了没反应」：往回越过章首 → 上一章末屏；越过章末 → 下一章首屏。
+    // goto 自带「已经是第一章/最后一章」的提示，一屏到底的短章也走这里。
+    if (!back && atBottom) { goto(state.cur + 1); return; }
+    if (back && atTop) { goto(state.cur - 1, 1); return; }
+    page(back ? -1 : 1);
   });
   els.scroll.addEventListener('scroll', onScroll);
   // visibilitychange 两个方向都要管（转后台落盘、转前台与服务端对账），故与 pagehide 分开绑：
@@ -546,7 +575,9 @@ function paintProgress(idx, ratio = 0) {
   const n = state.chapters.length || 1;
   const i = Math.max(0, Math.min(idx, n - 1));
   const r = Number.isFinite(ratio) ? Math.min(1, Math.max(0, ratio)) : 0;
-  if (els.progFill) els.progFill.style.width = Math.max(0.6, ((i + r) / n) * 100) + '%';
+  // 触屏上进度线整条 display:none（见 CSS）：不再逐帧写一个不可见节点的宽度。
+  // 章号文本与 aria 仍更新（readPos 在底栏可见，aria 留给外接键盘/读屏的桌面场景）。
+  if (els.progFill && !mqCoarse()) els.progFill.style.width = Math.max(0.6, ((i + r) / n) * 100) + '%';
   const key = (i + 1) + '/' + n;
   if (key !== progressPaintKey) {
     progressPaintKey = key;
@@ -952,6 +983,10 @@ function applyPref() {
   syncFontChoices();
   if (els.ppFsRange) els.ppFsRange.value = String(state.pref.fs);
   if (els.ppLhRange) els.ppLhRange.value = String(state.pref.lh);
+  // 步进按钮到头即灰：与 setFontSize 的钳制同一份上下限（FS_MIN/FS_MAX 声明在下方，
+  // 但 applyPref 只在开书/改设置时调用，模块求值阶段不会触发，不存在 TDZ）。
+  if (els.ppFsMinus) els.ppFsMinus.disabled = state.pref.fs <= FS_MIN;
+  if (els.ppFsPlus) els.ppFsPlus.disabled = state.pref.fs >= FS_MAX;
   // 数字标签必须在**每次** applyPref 时更新（2026-12-03 审计）：旧实现只在主题变化时
   // 走 renderPrefPanel，于是拖字号/行距滑杆时正文与滑杆都变了、<b id="ppFs"> 还停在旧值，
   // 用户看到「滑杆 24 / 正文 24 / 数字 18」三者不一致，须关掉面板再开才刷新。
@@ -1439,7 +1474,9 @@ function drainProgress(id) {
     });
 }
 
-function goto(idx) {
+/** 跳章。ratio 是目标章内的落点比例（0=章首；1=章末），触屏轻点「章首继续往回」
+ *  需要落在上一章末屏，所以不能一律 0。 */
+function goto(idx, ratio = 0) {
   if (idx < 0 || idx >= state.chapters.length) {
     // #147 B：到头必须有声音。按钮已被 aria-disabled 标灰但仍可点（原生 disabled 收不到 click，
     // 点了连提示都没有），键盘 ←/→ 走的也是这条路 —— 提示统一在这里给，一处覆盖三条入口。
@@ -1449,7 +1486,7 @@ function goto(idx) {
   }
   progConfirmIdx = -1; // 换章后挂起的「再点跳转」目标已失去上下文：不清的话下一次轻点会被当成第二击直接跳章
   saveProgress();
-  renderChapter(idx, 0).catch((e) => {
+  renderChapter(idx, ratio).catch((e) => {
     // #145 P2-3：原来只提示不收敛 —— 翻章 401 后用户还停在阅读器里，每次翻章都是新的一次
     // 失败。提示保留（loadChapter 的范式），补上收敛。
     if (e instanceof ApiError && e.status === 401) sessionExpired();

@@ -186,7 +186,12 @@ button.ghost {
 button.ghost:disabled, button.primary:disabled { opacity: .5; cursor: not-allowed; }
 
 /* 书架 */
-.shelf-body { flex: 1; overflow-y: auto; padding: 14px 16px calc(24px + env(safe-area-inset-bottom)); }
+/* overscroll-behavior-y: contain —— 书架是内层滚动容器：滚到顶继续下拉时不要把滚动链
+   交给页面（Android 浏览器会触发整页刷新，刷新后回到顶部、筛选与滚动位全丢）。 */
+.shelf-body {
+  flex: 1; overflow-y: auto; overscroll-behavior-y: contain;
+  padding: 14px 16px calc(24px + env(safe-area-inset-bottom));
+}
 .section-label { font-size: var(--fz-sm); color: var(--muted); margin: 14px 0 8px; }
 .section-label:first-child { margin-top: 0; }
 /* 「不分章」开关（分章预览标题行内）：对齐 muted 文字，勾选态加重点色提示当前生效 */
@@ -194,9 +199,9 @@ button.ghost:disabled, button.primary:disabled { opacity: .5; cursor: not-allowe
 .section-label .nosplit input { vertical-align: -1px; margin: 0 4px 0 0; }
 .section-label .nosplit:has(input:checked) { color: var(--accent); }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
-@media (max-width: 480px) {
-  .grid { grid-template-columns: repeat(2, 1fr); gap: 10px; }
-}
+/* 这里曾有一条 @media (max-width:480px){ .grid{2 列} }：它写在文件前部，被后面
+   @media (max-width:899px) 的单列规则整体覆盖，从未生效（手机实际是单列横卡）。
+   2026-12-15 审计删除，避免下次改手机布局时被这条「看起来生效」的规则误导。 */
 /* 网格空态：占满整行居中（避免被挤进 150px 单格断行） */
 .grid > .empty,
 .empty-state { grid-column: 1 / -1; }
@@ -460,10 +465,23 @@ li.pv-add .pv-btn { width: 100%; text-align: center; color: var(--accent); borde
   pointer-events: none;
 }
 @media (prefers-reduced-motion: reduce) { .read-prog-fill { transition: none; } }
+/* 触屏（手机/平板）：整条进度线不渲染。
+ * 它向上 26px 的 28px 热区正好压在拇指上下滑动的路径上：滚动时手指擦到底栏上沿，
+ * 一次无意识的落点就进入「轻点预览 → 再点跳转」流程，而 touch-action:none 还会把
+ * 这一次滚动直接吃掉（页面像卡住）。两段确认只挡住了「误跳章」，挡不住「误吃手势」，
+ * 留着细线也只是一条随时可能被碰到的装饰 —— 手机上直接 display:none，零误触。
+ * 全书进度在章节头「第 x / y 章 · 全文 n%」里仍然可见。
+ * 鼠标（pointer: fine）保留进度线与轻点预览 / 拖动跳章。 */
+@media (pointer: coarse) {
+  .read-prog { display: none; }
+}
 #readScroll {
   position: fixed; top: calc(44px + env(safe-area-inset-top)); bottom: calc(46px + env(safe-area-inset-bottom)); left: 0; right: 0;
   overflow-y: auto; -webkit-overflow-scrolling: touch;
   overscroll-behavior-y: contain; /* 手机在章首继续下拉时不要触发页面级下拉刷新 */
+  /* 触屏轻点翻页依赖连续 tap：不关掉双击缩放的话，快速点两下会变成放大页面而不是翻两屏。
+     manipulation 只禁双击缩放，滚动/捏合缩放照旧（= pan-x pan-y pinch-zoom）。 */
+  touch-action: manipulation;
   background: var(--read-bg); color: var(--read-fg);
 }
 #readArt {
@@ -554,7 +572,8 @@ li.pv-add .pv-btn { width: 100%; text-align: center; color: var(--accent); borde
 .toc-empty { padding: 28px 16px; text-align: center; color: rgba(232,230,224,.55); font-size: var(--fz-sm); }
 #tocList { list-style: none; margin: 0; padding: 6px 0 calc(20px + env(safe-area-inset-bottom)); overflow-y: auto; flex: 1; }
 .toc-item {
-  display: block; width: 100%; text-align: left; background: none; border: 0;
+  display: flex; align-items: center; width: 100%; min-height: 44px;
+  text-align: left; background: none; border: 0;
   color: #cfccc4; font-size: var(--fz-base); padding: 10px 18px; cursor: pointer;
   border-bottom: 1px solid rgba(255,255,255,.05);
 }
@@ -601,6 +620,22 @@ li.pv-add .pv-btn { width: 100%; text-align: center; color: var(--accent); borde
   flex: 1; min-width: 0; accent-color: var(--accent); cursor: pointer;
 }
 .pp-row b { width: 52px; text-align: center; font-size: var(--fz-base); font-variant-numeric: tabular-nums; flex: none; }
+/* 字号滑杆两端的 A− / A+：触屏上 16px 高的滑杆拖不准，步进按钮每次 ±1px。
+   视觉 28×28，触屏再由下面的 pointer: coarse 把热区补到 44 高。 */
+.pp-step {
+  flex: none; width: 28px; height: 28px; padding: 0;
+  border: 1px solid rgba(127,127,127,.3); border-radius: var(--r-sm);
+  background: transparent; color: inherit; font-size: var(--fz-sm); line-height: 1; cursor: pointer;
+}
+.pp-step:disabled { opacity: .35; cursor: not-allowed; }
+@media (pointer: coarse) {
+  .pp-head button, .pp-font, .pp-theme, .pp-step { position: relative; }
+  .pp-head button::after { content: ''; position: absolute; inset: -8px -6px; }
+  .pp-font::after { content: ''; position: absolute; inset: -7px 0; }
+  .pp-theme::after { content: ''; position: absolute; inset: -7px -2px; }
+  .pp-step::after { content: ''; position: absolute; inset: -8px 0; }
+  .pp-row input[type="range"] { min-height: 28px; }
+}
 .pp-themes { flex: 1; display: flex; gap: 10px; }
 .pp-theme {
   width: 40px; height: 30px; border-radius: var(--r-sm); cursor: pointer;
@@ -692,8 +727,8 @@ li.pv-add .pv-btn { width: 100%; text-align: center; color: var(--accent); borde
     scrollbar-width: none;
     -webkit-overflow-scrolling: touch;
     padding: 0 18px 0 0;
-    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 10px), transparent 100%);
-    mask-image: linear-gradient(to right, #000 calc(100% - 10px), transparent 100%);
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent 100%);
+    mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent 100%);
   }
   .filter-row > .tagcloud::-webkit-scrollbar { display: none; }
   /* 有横向溢出时给一个不可点的右向提示；真正的展开入口仍在滚动条末尾的「更多」。
@@ -738,8 +773,8 @@ li.pv-add .pv-btn { width: 100%; text-align: center; color: var(--accent); borde
     scrollbar-width: none;
     -webkit-overflow-scrolling: touch;
     margin-right: 20px; padding: 0 12px 0 0;
-    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 10px), transparent 100%);
-    mask-image: linear-gradient(to right, #000 calc(100% - 10px), transparent 100%);
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent 100%);
+    mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent 100%);
   }
   .filter-main::-webkit-scrollbar { display: none; }
   .filter-main .readfilter, .filter-main .special-menu { flex-wrap: nowrap; flex: none; }
@@ -916,6 +951,13 @@ button.loadmore { display: block; margin: 14px auto 4px; padding: 8px 26px; font
   position: fixed; left: 0; right: 0; bottom: 0; z-index: var(--z-sheet);
   background: var(--panel); border-radius: var(--r-lg) var(--r-lg) 0 0; padding: 8px 10px calc(12px + env(safe-area-inset-bottom));
   box-shadow: var(--sh-up); animation: slideup var(--t-base) ease-out;
+  /* 横屏 / 矮屏（844×390 实测）时 11 项书卡操作单高 530px，会从顶部溢出 140px：
+     「阅读」「标记为已读完」整项在屏幕外，且没有 max-height 连滚都滚不到。
+     底部锚定的弹层必须自己兜住视口高度（dvh 跟随 Safari 工具栏伸缩，vh 给旧浏览器兜底）。 */
+  max-height: calc(100vh - 16px);
+  max-height: calc(100dvh - 16px);
+  overflow-y: auto; overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
 }
 .sheet button {
   display: block; width: 100%; text-align: left; background: none; border: 0;
@@ -1150,6 +1192,10 @@ button.loadmore { display: block; margin: 14px auto 4px; padding: 8px 26px; font
     left: auto; right: 16px; top: 64px; bottom: auto; transform: none;
     width: min(340px, calc(100vw - 24px)); border-radius: var(--r-lg);
     box-shadow: var(--sh-3);
+    /* 桌面是从 top:64 往下展开的贴按钮菜单，不能用「视口高 − 16」：会越过底边。
+       留 80px = 顶栏 64 + 底部呼吸 16。 */
+    max-height: calc(100vh - 80px);
+    max-height: calc(100dvh - 80px);
   }
   .sheet.anchored { animation: sheetdrop var(--t-base) ease-out; }
   @keyframes sheetdrop { from { opacity: 0; transform: translateY(-6px); } }
@@ -1268,8 +1314,12 @@ button.loadmore { display: block; margin: 14px auto 4px; padding: 8px 26px; font
 button.danger { color: var(--danger); border-color: #ecc9c4; }
 button.danger:hover { background: var(--danger-weak); }
 @media (max-width: 480px) {
-  .batch-bar { top: 4px; padding: 8px; }
-  .batch-bar button { padding: 4px 8px; font-size: var(--fz-xs); }
+  .batch-bar { top: 4px; padding: 8px; gap: 8px; }
+  /* 7 个动作在手机上必然换行：原来 26.8px 高的小胶囊间距 6px，「删除」紧挨「标连载」。
+     统一 34px 高、8px 间距；删除推到行尾（margin-left:auto）与批量标记动作拉开距离，
+     误触成本由「相邻小按钮」降到「隔一段空白」。删除本身还有二次确认兜底。 */
+  .batch-bar button { min-height: 34px; padding: 6px 10px; font-size: var(--fz-xs); }
+  .batch-bar #bbDelete { margin-left: auto; }
   .tm-name { max-width: 38%; }
 
   /* 手机顶栏单行（2026-09-13）：logo/品牌与 上传/⋯ 同行，固定高度省一行。
@@ -1327,8 +1377,19 @@ button.danger:hover { background: var(--danger-weak); }
     padding: 2px 10px; background: var(--accent); color: #fff;
     border-radius: var(--r-pill); font-weight: 600;
   }
-  .card.picking .card-block { display: none; } /* 批量勾选：左上勾选圈替代色点 */
+  /* 批量勾选：勾选圈落在色点位上。必须用 visibility 而不是 display:none —— 抽掉色点会把
+     .card-info 整块左移 20px（实测书名从 x=48 掉到 28），22px 的勾选圈正好压住书名首字。
+     visibility 保留占位、只藏色点，书名回到 48，圈不再压字。
+     （进批量后卡片统一 55.8：批量卡不渲染进度角标，原本带角标的卡会矮 4px；这是
+       「未读 55.8 / 在读 59.8」的既有差异，批量态反而更齐，不是本次改动引入的。） */
+  .card.picking .card-block { visibility: hidden; }
   .card .pick-tick { top: 50%; transform: translateY(-50%); }
+}
+
+/* 600–899（平板 / 折叠屏展开）：单列横卡会被拉到 700 多 px 宽，标签与书名之间空出
+   一大片。手机（<600）保持单列不变；这一段给两列，横卡在 ~300px 宽下与 320 手机同构。 */
+@media (min-width: 600px) and (max-width: 899px) {
+  .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 /* ============ 触屏按下反馈 ============
@@ -1358,6 +1419,46 @@ button.danger:hover { background: var(--danger-weak); }
 @media (hover: none) and (prefers-reduced-motion: reduce) {
   .card { transition: none; }
   .card:active { transform: none; }
+}
+
+/* ============ 触屏输入字号 / 触控目标 / 章名行（2026-12-15 手机端审计） ============ */
+/* iOS Safari 对 font-size < 16px 的输入框会在聚焦时自动放大整页，且失焦不缩回。
+   书架搜索与目录搜索早已是 16px；这里补齐上传页、编辑信息、标签管理、章节标题与正文。
+   只在 pointer: coarse 生效：桌面鼠标不需要为 iOS 的缩放规则牺牲排版密度。 */
+@media (pointer: coarse) {
+  .field input, .field select,
+  .enc-wrap select,
+  .modal-box .m-field input,
+  .tm-row .tm-input,
+  .pv-line .ch-t,
+  .ce-line .ce-title,
+  .pv-body textarea,
+  .ce-body textarea { font-size: 16px; }
+
+  /* 顶栏的「＋ 上传」「⋯」「清空回收站」视觉尺寸刻意紧凑（27–30px）：
+     用伪元素把可点区域补到 44 高，不改布局（与卡片 ⋯ 同一做法）。 */
+  .top-actions button, .top > button.ghost { position: relative; }
+  .top-actions button::after, .top > button.ghost::after {
+    content: ''; position: absolute; inset: -8px -2px;
+  }
+  /* 上传页的预设标签原来是 22.8px 高的小胶囊，手指点上去像在点文字。 */
+  .tag-chips button { min-height: 30px; padding: 5px 12px; }
+}
+
+/* 手机/平板：章名输入独占一行，字数与行内按钮落到第二行。
+   390px 下原来「序号 + 章名 + 正文 + ＋ + ×」挤在一行，章名只剩 118px，长章名看不全。 */
+@media (max-width: 899px) {
+  .pv-line, .ce-line { flex-wrap: wrap; row-gap: 6px; }
+  .pv-line .ch-t, .ce-line .ce-title { flex: 1 1 calc(100% - 40px); }
+  .pv-line > .pv-btn:first-of-type, .ce-line > .pv-btn:first-of-type { margin-left: auto; }
+
+  /* 上传页的「确认入库」原来在长表单最底部，手机上要一路滑到底才看见。
+     预览区内的操作行吸底（#upPrev 只在选完文件后显示，不会在空表单上冒出来）。 */
+  #upPrev .actions {
+    position: sticky; bottom: 0; z-index: var(--z-sticky);
+    margin: 10px -16px 0; padding: 10px 16px calc(10px + env(safe-area-inset-bottom));
+    background: var(--bg); border-top: 1px solid var(--line);
+  }
 }
 
 /* ============ 键盘可达性：全局焦点环 ============

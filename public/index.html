@@ -231,8 +231,10 @@
     <article id="readArt"></article>
   </div>
   <div class="read-bar">
-    <!-- 进度线：贴底栏上沿的 2px 细线，看进度 + 跳章（热区向上扩，不占按钮位；
-         轻点只预览、再点才跳，拖动松手即跳 —— 防阅读时拇指误触） -->
+    <!-- 进度线：贴底栏上沿的 2px 细线，看全书进度；鼠标设备额外支持跳章（热区向上扩，
+         不占按钮位；轻点只预览、再点才跳，拖动松手即跳）。
+         触屏设备整条不渲染：28px 热区落在拇指滑动路径上，误触会跳章并吃掉滚动
+         （见 style.css 的 @media (pointer: coarse)）。 -->
     <!-- R150 P3-19：原来是 role="slider"，但它不可聚焦、也没有任何键盘操作 ——
          读屏会念「滑块，用左右方向键调整」而实际毫无反应。它是**进度指示**（点击跳章只是
          附带的鼠标增强），progressbar 才是诚实的角色。 -->
@@ -256,7 +258,9 @@
     </div>
     <div class="pp-row">
       <span class="pp-k">字号</span>
+      <button id="ppFsMinus" class="pp-step" type="button" aria-label="减小字号">A−</button>
       <input id="ppFsRange" type="range" min="10" max="30" step="1" aria-label="字号">
+      <button id="ppFsPlus" class="pp-step" type="button" aria-label="增大字号">A+</button>
       <b id="ppFs">18</b>
     </div>
     <div class="pp-row">

@@ -482,7 +482,12 @@ li.pv-add .pv-btn { width: 100%; text-align: center; color: var(--accent); borde
   overflow-y: auto; -webkit-overflow-scrolling: touch;
   overscroll-behavior-y: contain; /* 手机在章首继续下拉时不要触发页面级下拉刷新 */
   background: var(--read-bg); color: var(--read-fg);
+  /* 滚动条跟着阅读主题走：全局 thumb 是半透明黑（rgba(0,0,0,.2)），压在夜间主题 #16181c 上
+     几乎看不见。--read-scroll / --read-scroll-hover 由 reader.js 按当前主题前景色写入。 */
+  scrollbar-color: var(--read-scroll, rgba(0,0,0,.2)) transparent;
 }
+#readScroll::-webkit-scrollbar-thumb { background: var(--read-scroll, rgba(0,0,0,.18)); }
+#readScroll::-webkit-scrollbar-thumb:hover { background: var(--read-scroll-hover, rgba(0,0,0,.32)); }
 /* 触屏轻点翻页依赖连续 tap：不关掉双击缩放的话，快速点两下会变成放大页面而不是翻两屏。
    manipulation 只禁双击缩放，滚动/捏合缩放照旧（= pan-x pan-y pinch-zoom）。
    只在开启「触屏轻点翻页」时挂上：关掉后回到纯上下滑动，双击缩放也随之恢复。 */
@@ -492,6 +497,11 @@ li.pv-add .pv-btn { width: 100%; text-align: center; color: var(--accent); borde
   font-family: Georgia, "Songti SC", "SimSun", "Noto Serif CJK SC", serif;
   word-break: break-word;
 }
+/* 桌面版心三档：标准＝不加类（沿用 40em/42em 默认），窄 32em、宽 54em。
+   ID + 类的特异性高于媒体查询里的 #readArt，桌面 42em 也会被覆盖。
+   em 随正文字号缩放：每行大致 27 / 37 / 49 个汉字，不会因调字号变成长长一行。 */
+#readArt.rw-narrow { max-width: 32em; }
+#readArt.rw-wide { max-width: 54em; }
 #readArt p { margin: 0 0 0.42em; text-align: justify; text-indent: 2em; }
 /* 正文字体：默认宋体/衬线；黑体档给手机长读一个更清晰的选择。 */
 #readArt.ff-sans {
@@ -606,6 +616,11 @@ li.pv-add .pv-btn { width: 100%; text-align: center; color: var(--accent); borde
   color: var(--read-fg);
   border-radius: var(--r-lg); padding: 10px 14px 14px;
   box-shadow: var(--sh-up), inset 0 0 0 1px rgba(127,127,127,.16);
+  /* 面板行数变多（字号/行距/两个开关/字体/版心/背景），横屏矮视口下不能顶出屏幕：
+     限高并允许面板内滚动（overscroll 不穿透到正文）。 */
+  max-height: calc(100vh - 70px - env(safe-area-inset-bottom));
+  max-height: calc(100dvh - 70px - env(safe-area-inset-bottom));
+  overflow-y: auto; overscroll-behavior: contain;
   /* 面板靠 translateX(-50%) 居中，不能复用 slideup（它的 to{transform:none} 会在动画期间
      抹掉 -50%：面板先跑到屏幕右半边、动画结束才瞬间跳回中间，看起来像「突然拉宽」）。
      这条 keyframes 把水平位移一路带着。 */
@@ -688,6 +703,10 @@ li.pv-add .pv-btn { width: 100%; text-align: center; color: var(--accent); borde
 .pp-font:not(.on):hover { opacity: .85; }
 /* 阅读区顶部：让 Aa 可触区域更大 */
 .read-bar button[data-act="pref"] { font-weight: 700; letter-spacing: .5px; }
+/* 版心三档只在桌面出现：手机屏宽本就小于版心上限，点了没差别 */
+@media (max-width: 899px) { .pp-row-width { display: none; } }
+/* 全屏阅读（F 键）：底色跟随阅读主题，顶栏/底栏仍是 fixed 相对视口，布局不变 */
+#view-read:fullscreen { background: var(--read-bg, var(--bg)); }
 
 /* 备注输入框在手机上独立成行 */
 @media (max-width: 480px) {

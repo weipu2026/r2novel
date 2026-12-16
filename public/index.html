@@ -279,9 +279,24 @@
       <input id="ppTap" type="checkbox">
       <span class="pp-switch" aria-hidden="true"></span>
     </label>
+    <!-- 保持亮屏开关：阅读时申请 Screen Wake Lock，离开阅读页/切后台自动释放。 -->
+    <label class="pp-row pp-toggle" for="ppAwake">
+      <span class="pp-k">亮屏</span>
+      <span class="pp-tap">
+        <span class="pp-tap-t">阅读时保持亮屏</span>
+        <em>离开阅读页自动释放</em>
+      </span>
+      <input id="ppAwake" type="checkbox">
+      <span class="pp-switch" aria-hidden="true"></span>
+    </label>
     <div class="pp-row">
       <span class="pp-k">字体</span>
       <div id="ppFonts" class="pp-fonts" role="group" aria-label="正文字体"></div>
+    </div>
+    <!-- 版心三档只在桌面显示（手机屏宽本就小于版心上限，调了没差别） -->
+    <div class="pp-row pp-row-width">
+      <span class="pp-k">版心</span>
+      <div id="ppWidths" class="pp-fonts" role="group" aria-label="正文版心宽度"></div>
     </div>
     <div class="pp-row">
       <span class="pp-k">背景</span>

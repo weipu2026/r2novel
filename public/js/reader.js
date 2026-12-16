@@ -18,11 +18,18 @@ const FONT_OPTIONS = [
   { key: 'serif', name: '宋体' },
   { key: 'sans', name: '黑体' },
 ];
+// 桌面版心宽度三档（手机不显示该行：屏宽本来就不会触到 max-width 上限）
+const WIDTH_OPTIONS = [
+  { key: 'narrow', name: '窄' },
+  { key: 'normal', name: '标准' },
+  { key: 'wide', name: '宽' },
+];
 
 const TOC_PAGE = 50; // 目录分页（移动抽屉 / 桌面侧栏各自独立）
 let tocQuery = ''; // 移动抽屉搜索词；空串＝正常分页目录
 let progressRaf = 0; // 章内滚动时合并进度线重绘
-let progressPaintKey = ''; // 只在章号/总章数变化时更新文本与 aria，滚动只改填充宽度
+let progressPaintKey = ''; // 只在章号/总章数变化时更新 aria，滚动只改填充宽度
+let progressTextKey = ''; // 底栏「第 x/y 章 · 本章 n%」只在文案变化时写（按整数百分比节流）
 
 const state = {
   book: null,
@@ -46,7 +53,9 @@ const CACHE_MAX_CHARS = 4 * 1024 * 1024; // 总字符上限（P3-15）：40 章 
 function defaultPref() {
   // tapPage：触屏轻点正文翻一屏（默认开）。关掉后恢复纯上下滑动，
   // 点击正文只负责收起浮层 —— 每个人翻页习惯不同，开关留在阅读设置里。
-  return { fs: 18, lh: 1.95, theme: 'paper', ff: 'serif', tapPage: true };
+  // keepAwake：阅读时保持屏幕常亮（Screen Wake Lock，默认开；关闭后照常读，只是会按系统时间熄屏）。
+  // width：桌面版心宽度 narrow / normal / wide。
+  return { fs: 18, lh: 1.95, theme: 'paper', ff: 'serif', tapPage: true, keepAwake: true, width: 'normal' };
 }
 
 /* ---------- DOM ---------- */
@@ -122,13 +131,16 @@ export function bindReader(root, navCb, openedCb = null) {
     ppFsMinus: root.querySelector('#ppFsMinus'),
     ppFsPlus: root.querySelector('#ppFsPlus'),
     ppTap: root.querySelector('#ppTap'),
+    ppAwake: root.querySelector('#ppAwake'),
     ppLhRange: root.querySelector('#ppLhRange'),
     ppFonts: root.querySelector('#ppFonts'),
+    ppWidths: root.querySelector('#ppWidths'),
     ppThemes: root.querySelector('#ppThemes'),
   };
   onNav = navCb;
   onOpened = typeof openedCb === 'function' ? openedCb : null;
   root.addEventListener('click', (e) => {
+    syncWakeLock(); // 点击本身就是用户手势：Safari 要求 wakeLock.request 出自用户激活，这里补一次申请
     const ff = e.target.closest('[data-ff]');
     if (ff) {
       setFontFamily(ff.dataset.ff);
@@ -137,6 +149,11 @@ export function bindReader(root, navCb, openedCb = null) {
     const th = e.target.closest('[data-th]');
     if (th) {
       setTheme(th.dataset.th);
+      return;
+    }
+    const rw = e.target.closest('[data-rw]');
+    if (rw) {
+      setWidth(rw.dataset.rw);
       return;
     }
     const btn = e.target.closest('[data-act]');
@@ -208,6 +225,8 @@ export function bindReader(root, navCb, openedCb = null) {
   if (els.ppFsPlus) els.ppFsPlus.addEventListener('click', () => setFontSize(state.pref.fs + 1));
   // 触屏翻页开关：只改一个布尔偏好，点击处理器每次现读，不需要重绑事件。
   if (els.ppTap) els.ppTap.addEventListener('change', () => setTapPage(els.ppTap.checked));
+  // 保持亮屏开关：切换即申请/释放 Wake Lock，并落盘。
+  if (els.ppAwake) els.ppAwake.addEventListener('change', () => setKeepAwake(els.ppAwake.checked));
   if (els.ppLhRange) {
     bindRangeAnchor(els.ppLhRange);
     els.ppLhRange.addEventListener('input', () => setLineHeight(els.ppLhRange.value));
@@ -304,6 +323,8 @@ export function closeReader() {
   // 新书渲染完成前用户会先看到上一本书的正文闪现。openBook 渲染前会重填，无需保留。
   els.art.innerHTML = '';
   resetPageLayout(); // 整行分页缓存与收窄高度都是上一本书的，一并复位
+  progressTextKey = ''; // 底栏百分比文本跟着下一本书重新写
+  releaseWake(); // 离开阅读页即释放亮屏（不把常亮带进书架/登录页）
   progConfirmIdx = -1; // 确认态跨书残留的话，新书里第一次轻点进度线就会直接跳章（违反「轻点只预览」契约）
   // P2-9：设置面板与目录抽屉必须跟着关。旧实现只清 state 与正文：阅读中调完字号直接点返回，
   // 面板的「已展开」状态留在 DOM 上 → 开下一本书时它自己弹出来；抽屉里还挂着上一本书的
@@ -415,6 +436,8 @@ export async function openBook(id) {
   // 视图只由宿主一处控制（P1-4）：裸 remove('hidden') 不会给别的视图补 hidden
   if (onShowView) onShowView('read');
   else els.root.classList.remove('hidden');
+  wakeRetryAt = 0;
+  syncWakeLock(); // 阅读页可见即申请常亮（偏好关闭 / 浏览器不支持时为空操作）
   // 阅读页一旦可见就压历史层：不能等 renderChapter 的 network 往返完成——
   // 弱网下这几秒按系统返回键会直接退出 PWA（P0 时序缺口）。
   if (onOpened) {
@@ -611,9 +634,16 @@ function paintProgress(idx, ratio = 0) {
       // 纯数字在 progressbar 上只会被念成「62%」；章号才是读者关心的信息
       els.prog.setAttribute('aria-valuetext', '第 ' + (i + 1) + ' / ' + n + ' 章');
     }
+  }
+  // 章内百分比写进底栏按钮（手机进度线隐藏后的常驻进度感知）：按整数百分比节流，
+  // 文案没变就不写 DOM。桌面端同样显示，与进度线互为补充。
+  const pct = Math.round(r * 100);
+  const txtKey = key + '@' + pct;
+  if (txtKey !== progressTextKey) {
+    progressTextKey = txtKey;
     if (els.readPos) {
-      els.readPos.textContent = '第 ' + (i + 1) + '/' + n + ' 章';
-      els.readPos.setAttribute('aria-label', '打开目录，当前第 ' + (i + 1) + ' / ' + n + ' 章');
+      els.readPos.textContent = '第 ' + (i + 1) + '/' + n + ' 章 · ' + pct + '%';
+      els.readPos.setAttribute('aria-label', '打开目录，当前第 ' + (i + 1) + ' / ' + n + ' 章，本章 ' + pct + '%');
     }
   }
 }
@@ -989,6 +1019,37 @@ function renderFontChoices() {
   }
 }
 
+/* ---------- 版心宽度（桌面三档：窄 / 标准 / 宽） ---------- */
+function widthKey() {
+  const k = state.pref.width;
+  return k === 'narrow' || k === 'wide' ? k : 'normal';
+}
+
+function syncWidthChoices() {
+  if (!els.ppWidths) return;
+  const cur = widthKey();
+  for (const b of els.ppWidths.querySelectorAll('[data-rw]')) {
+    const on = b.dataset.rw === cur;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+}
+
+function renderWidthChoices() {
+  if (!els.ppWidths) return;
+  els.ppWidths.innerHTML = '';
+  for (const w of WIDTH_OPTIONS) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'pp-font' + (widthKey() === w.key ? ' on' : '');
+    b.dataset.rw = w.key;
+    b.textContent = w.name;
+    b.title = `版心宽度：${w.name}`;
+    b.setAttribute('aria-pressed', widthKey() === w.key ? 'true' : 'false');
+    els.ppWidths.appendChild(b);
+  }
+}
+
 function applyPref() {
   const root = els.root;
   const th = THEMES.find((t) => t.key === state.pref.theme) || THEMES[0];
@@ -996,6 +1057,10 @@ function applyPref() {
   // 但全 CSS 无消费者，纯属死变量，已删
   root.style.setProperty('--read-bg', th.bg);
   root.style.setProperty('--read-fg', th.fg);
+  // 正文滚动条颜色跟随主题前景色（40% / 55% 不透明度）：全局滚动条是半透明黑，
+  // 夜间主题深底上几乎看不见；这里按主题覆盖 #readScroll 的 scrollbar-color。
+  root.style.setProperty('--read-scroll', th.fg + '66');
+  root.style.setProperty('--read-scroll-hover', th.fg + '8C');
   // 工具栏/设置面板的毛玻璃底：当前主题色 + 97% 不透明（hex8）。
   // 移动端 backdrop-filter 在 transform 动画中可能丢采样被合成成白条，
   // 可读性必须不依赖 blur——97% 近实色兜底，blur 只做质感增强
@@ -1005,6 +1070,10 @@ function applyPref() {
   els.art.style.lineHeight = String(state.pref.lh);
   els.art.classList.toggle('ff-sans', fontKey() === 'sans');
   syncFontChoices();
+  const wk = widthKey();
+  els.art.classList.toggle('rw-narrow', wk === 'narrow');
+  els.art.classList.toggle('rw-wide', wk === 'wide');
+  syncWidthChoices();
   if (els.ppFsRange) els.ppFsRange.value = String(state.pref.fs);
   if (els.ppLhRange) els.ppLhRange.value = String(state.pref.lh);
   // 步进按钮到头即灰：与 setFontSize 的钳制同一份上下限（FS_MIN/FS_MAX 声明在下方，
@@ -1020,6 +1089,7 @@ function applyPref() {
   const tapPage = state.pref.tapPage !== false;
   if (els.ppTap) els.ppTap.checked = tapPage;
   els.scroll.classList.toggle('tap-page', tapPage);
+  if (els.ppAwake) els.ppAwake.checked = state.pref.keepAwake !== false;
   if (appliedTheme !== state.pref.theme) {
     appliedTheme = state.pref.theme;
     renderPrefPanel();
@@ -1084,6 +1154,15 @@ function setTapPage(on) {
   applyPref();
 }
 
+/** 保持亮屏开关（默认开）：只改偏好并立即申请/释放，不触发正文重排。 */
+function setKeepAwake(on) {
+  state.pref.keepAwake = !!on;
+  savePref();
+  wakeRetryAt = 0; // 用户主动改开关：清掉失败冷却，立即按新偏好生效
+  if (els.ppAwake) els.ppAwake.checked = state.pref.keepAwake;
+  syncWakeLock();
+}
+
 function setTheme(key) {
   if (!THEMES.some((t) => t.key === key)) return;
   state.pref.theme = key;
@@ -1102,11 +1181,22 @@ function setFontFamily(key) {
   showTip('字体：' + (FONT_OPTIONS.find((f) => f.key === key) || {}).name, 900);
 }
 
+/** 桌面版心宽度三档（窄/标准/宽）。改版心会重排换行：走 applyTypography 锚定章内比例。 */
+function setWidth(key) {
+  if (!WIDTH_OPTIONS.some((w) => w.key === key)) return;
+  if (widthKey() === key) return;
+  applyTypography(() => {
+    state.pref.width = key;
+  });
+  showTip('版心：' + (WIDTH_OPTIONS.find((w) => w.key === key) || {}).name, 900);
+}
+
 /* 阅读设置面板：重建背景色块与字体按钮（字号/行距数字由 applyPref 无条件同步，见该函数注释） */
 function renderPrefPanel() {
   if (!els.ppFs || !els.ppLh || !els.ppThemes) return;
   const cur = state.pref.theme;
   renderFontChoices();
+  renderWidthChoices();
   els.ppThemes.innerHTML = '';
   for (const t of THEMES) {
     const b = document.createElement('button');
@@ -1316,9 +1406,81 @@ function onHidden() {
  *  而「少写一次」恰是会真丢进度的那个方向。 */
 function onVis() {
   saveProgress();
+  if (document.visibilityState !== 'hidden') wakeRetryAt = 0; // 回到前台：允许重新申请亮屏
+  syncWakeLock(); // 转后台释放、回前台重新申请（浏览器隐藏页面时会自动释放唤醒锁）
   // 这个读请求只在「不是转后台」时发（省一次往返）。该判据只决定「要不要多发一个读」，
   // 判错也不影响写盘正确性，所以不用它决定是否保存进度。
   if (document.visibilityState !== 'hidden') syncFromServer();
+}
+
+/* ---------- 保持亮屏（Screen Wake Lock API，零依赖、零费用） ----------
+ * 阅读时屏幕不自动熄灭；离开阅读页 / 切后台立即释放。要点：
+ *  · 浏览器不支持（旧 Safari / 部分 WebView）或被系统策略拒绝（低电量模式）时静默放弃，不影响阅读；
+ *  · 浏览器切后台会自动释放唤醒锁，回前台要重新申请（onVis）；
+ *  · 申请是异步的：await 回来时用户可能已关书/关开关/切后台 → 拿到的哨兵立刻还回去；
+ *  · Safari 要求 request() 出自用户手势：bindReader 的点击处理器补申请；失败后 15s 内不重复申请。 */
+let wakeLock = null; // 当前持有的 WakeLockSentinel
+let wakePending = false; // 申请在途：避免 openBook 与点击 / visibilitychange 并发重复申请
+let wakeRetryAt = 0; // 申请失败后的冷却截止时刻（ms）
+
+function wakeSupported() {
+  return typeof navigator !== 'undefined' && !!navigator.wakeLock && typeof navigator.wakeLock.request === 'function';
+}
+
+/** 纯函数：此刻是否应该持有亮屏锁（单测直接验；判据与 syncWakeLock 现读同源） */
+export function wakeWanted(hasBook, keepAwake, hidden, supported) {
+  return !!hasBook && keepAwake !== false && !hidden && !!supported;
+}
+
+function wakeWant() {
+  return wakeWanted(!!state.book, state.pref.keepAwake !== false, !!document.hidden, wakeSupported());
+}
+
+function releaseWake() {
+  const w = wakeLock;
+  wakeLock = null;
+  if (w && typeof w.release === 'function') {
+    try {
+      const p = w.release();
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    } catch {
+      /* 已释放 */
+    }
+  }
+}
+
+async function syncWakeLock() {
+  if (!wakeWant()) {
+    releaseWake();
+    return;
+  }
+  if (wakeLock && wakeLock.released) wakeLock = null; // 哨兵已被浏览器/系统释放：清掉陈旧引用才能重新申请
+  if (wakeLock || wakePending || Date.now() < wakeRetryAt) return;
+  wakePending = true;
+  try {
+    const sentinel = await navigator.wakeLock.request('screen');
+    if (!wakeWant()) {
+      // await 期间状态已变（关阅读器 / 关开关 / 切后台）：拿到的锁立刻还回去，别把常亮带出阅读页
+      try {
+        const p = sentinel && typeof sentinel.release === 'function' ? sentinel.release() : null;
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      } catch {
+        /* ignore */
+      }
+      return;
+    }
+    wakeLock = sentinel;
+    if (sentinel && typeof sentinel.addEventListener === 'function') {
+      // 系统策略/切后台会自行释放：监听 release 把本地引用清掉，回前台才能重新申请
+      sentinel.addEventListener('release', () => {
+        if (wakeLock === sentinel) wakeLock = null;
+      });
+    }
+  } catch {
+    wakeRetryAt = Date.now() + 15000; // 被策略拒绝（低电量等）：15s 内不重复申请
+  } finally {
+    wakePending = false;
+  }
 }
 
 /* ---------- 进度并发控制（OCC：跨设备不互相覆盖） ----------
@@ -1534,6 +1696,28 @@ function goto(idx, ratio = 0) {
 }
 
 /* ---------- 键盘导航（桌面；连键盘手机同样生效） ---------- */
+/** 全屏阅读（F）：全屏 #view-read 而不是整页 —— 其它视图不会跟着露出；
+ *  退出用同一键或 Esc（浏览器原生 Esc 退全屏，不依赖这里的 Esc 分支）。
+ *  不支持的浏览器给一句提示，不静默失败。 */
+function toggleFullscreen() {
+  try {
+    if (document.fullscreenElement) {
+      const p = document.exitFullscreen && document.exitFullscreen();
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+      return;
+    }
+    const el = els.root;
+    if (!el || typeof el.requestFullscreen !== 'function') {
+      showTip('当前浏览器不支持全屏', 1600);
+      return;
+    }
+    const p = el.requestFullscreen();
+    if (p && typeof p.catch === 'function') p.catch(() => showTip('全屏失败', 1600));
+  } catch {
+    showTip('当前浏览器不支持全屏', 1600);
+  }
+}
+
 function onKey(e) {
   if (!els.root || els.root.classList.contains('hidden')) return;
   // 带 Ctrl/⌘/Alt 的组合键属于浏览器/系统快捷键（Ctrl+T 新标签、Ctrl+PageUp/Down 切标签、
@@ -1555,7 +1739,14 @@ function onKey(e) {
     || !els.prefPanel.classList.contains('hidden')
     || (els.more && !els.more.classList.contains('hidden'));
 
-  if (overlay) return; // 浮层打开时不劫持方向键（Esc 已处理）
+  if (overlay) {
+    // 设置面板开着时按 M 再收起（与按钮/点击同一开关语义）；其余浮层与按键不劫持
+    if ((e.key === 'm' || e.key === 'M') && !els.prefPanel.classList.contains('hidden')) {
+      e.preventDefault();
+      togglePref();
+    }
+    return;
+  }
 
   switch (e.key) {
     case ' ': {
@@ -1580,6 +1771,41 @@ function onKey(e) {
     }
     case 'ArrowRight': if (!inBtn) goto(state.cur + 1); break;
     case 'ArrowLeft': if (!inBtn) goto(state.cur - 1); break;
+    case '+':
+    case '=': {
+      e.preventDefault();
+      setFontSize(state.pref.fs + 1);
+      showTip('字号 ' + state.pref.fs, 700);
+      break;
+    }
+    case '-':
+    case '_': {
+      e.preventDefault();
+      setFontSize(state.pref.fs - 1);
+      showTip('字号 ' + state.pref.fs, 700);
+      break;
+    }
+    case 'Home': {
+      if (inBtn) break;
+      e.preventDefault();
+      resetPageLayout();
+      els.scroll.scrollTop = 0;
+      requestAnimationFrame(() => { if (state.book) fitChapterTop(); });
+      scheduleProgressVisual();
+      break;
+    }
+    case 'End': {
+      if (inBtn) break;
+      e.preventDefault();
+      resetPageLayout();
+      els.scroll.scrollTop = els.scroll.scrollHeight;
+      scheduleProgressVisual();
+      break;
+    }
+    case 'm':
+    case 'M': togglePref(); break;
+    case 'f':
+    case 'F': toggleFullscreen(); break;
     case 't':
     case 'T': (mqDesktop() ? toggleSide : toggleDrawerKey)(); break;
   }

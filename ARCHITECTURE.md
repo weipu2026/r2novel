@@ -121,6 +121,25 @@ test/                   746 项单测（65 文件；opds-2026-12-10.test.mjs = O
     下一章（不要滚到底——那一滚会破坏顶部行顶对齐）。
 - `pageWindow` 的亚像素容差（EPS=1.5px）不能改回 0.5：收窄后 `clientHeight` 是取整整数，视口底
   可能比行底矮不到 1px，容差过小会把最后一行误判为「没放完」，下一页从同一行重翻（每页重复一行）。
+- **双端阅读器体验（2026-12-16）**：
+  · 底栏 `readPos` 文案 = `第 x/y 章 · 本章 n%`：`progressPaintKey` 只管章号级 aria（换章才写），
+    百分比文案走独立的 `progressTextKey = 章号@整数百分比` 节流；`closeReader` 要清 `progressTextKey`。
+  · 保持亮屏走 Screen Wake Lock：`wakeWanted(hasBook, keepAwake, hidden, supported)` 纯函数判据；
+    只在「有书 + 偏好开 + 页面可见 + 浏览器支持」时申请。`await request()` 回来必须重新判一次
+    `wakeWant()`，状态变了立刻 `sentinel.release()`（否则关书瞬间拿到的锁会把常亮带出阅读页）；
+    `release` 事件清本地引用、`wakeRetryAt` 15s 冷却防被低电量策略拒绝后每次点击都重试；
+    `openBook` / `onVis` / `bindReader` 的点击处理器补申请（Safari 要求用户手势），`closeReader` 释放。
+  · `#readScroll` 的 `scrollbar-color` 与 `::-webkit-scrollbar-thumb` 用 `--read-scroll`（`th.fg + '66'`）
+    / `--read-scroll-hover`（`+ '8C'`），由 `applyPref` 随主题写：全局 `* { scrollbar-color: rgba(0,0,0,.2) }`
+    在夜间 `#16181c` 上几乎不可见，别删这两条覆盖。
+  · 桌面快捷键在 `onKey`：`+`/`=`、`-`/`_` 字号；`M` 设置（设置面板开着时再按 M 收起——
+    必须写在 `if (overlay) return` 的 overlay 分支里特判）；`F` 全屏 `#view-read`（`toggleFullscreen`）；
+    `Home`/`End` 章首/章末（先 `resetPageLayout()` 撤销收窄再设 `scrollTop`）。
+  · 版心三档：`WIDTH_OPTIONS` → `#readArt.rw-narrow`（32em）/ 默认（桌面 42em）/ `.rw-wide`（54em），
+    纯 CSS 类不写内联宽度；`setWidth` 走 `applyTypography`（换行改了要锚定章内比例）；
+    `@media (max-width: 899px)` 隐藏 `.pp-row-width`（手机够不着 max-width）。默认 `width:'normal'` 保持旧观感。
+  · Aa 面板新增两行后 `.pref-panel` 必须保持 `max-height`（vh+dvh 兜底）+ `overflow-y:auto`：
+    844×390 横屏实测面板内容高 333 / 可视 320，不滚会点不到底部「背景」行。
 
 **书架状态与乐观更新（app.js）**
 - `loadShelf()` 的本地快照**只在 `books` 为空时**使用。快照永远比内存旧，无条件拿它当第一帧，

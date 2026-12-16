@@ -1,5 +1,5 @@
 /**
- * r2novel — 单书元数据与可读性副档的读取
+ * r2novel — 单书元数据读取
  *
  * 由 src/router.js 拆分而来（#149 P2）。这里只放这一件事的实现；
  * 路由/参数校验留在 src/router.js，跨模块约定见各函数注释。
@@ -17,9 +17,5 @@ async function readBook(store, id) {
   }
 }
 
-/** 状态副档读写：{ s: 'ready'|'creating' }，~20B。写点与 meta.status 赋值点一一对应（建书/更新/发布）。
- * 副档缺失/损坏 → 回落全量 meta 并补写副档（存量书一次性迁移），meta 也没有 → null。 */
-const putStatus = (store, id, s) => store.putText(KEY.st(id), JSON.stringify({ s }));
-
 /* 供其他模块 / router.js 使用（集中导出，避免改动声明行） */
-export { readBook, putStatus };
+export { readBook };

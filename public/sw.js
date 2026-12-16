@@ -3,7 +3,7 @@
  * 策略：
  *   - 静态壳（/、CSS/JS/manifest/icons，含 SHELL 与 LAZY 两部分）：stale-while-revalidate
  *     —— LAZY 里的模块第一次被 fetch 时同样走这条链路，所以"用过一次就能离线"
- *   - /api/*、/opds、/export/* 一律网络直走，不缓存（鉴权 + 强动态，响应均 no-store）
+ *   - /api/*、/opds、/opds/*（含搜索）、/export/*、/cover/* 一律网络直走，不缓存（鉴权 + 强动态，响应均 no-store）
  *   - 跨域请求直接 pass-through
  *   - 章节正文 / 整本书目不在 SW 缓存，由前端 IndexedDB（offline.js）按需存
  *

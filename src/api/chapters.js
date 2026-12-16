@@ -20,7 +20,7 @@ import {
   putIf,
 } from '../core/base.js';
 import { KEY, ORPHAN_BATCH, IDX_SAVE_TRIES, IDX_SHARD_MAX } from '../core/const.js';
-import { readBook, putStatus } from '../store/book.js';
+import { readBook } from '../store/book.js';
 import { indexEntryFromMeta } from '../store/entry.js';
 import { sweepOrphansBatch, sweepOrphans } from '../store/gc.js';
 import { openIndex } from '../store/open.js';
@@ -429,8 +429,7 @@ async function apiUpdateChapters(req, env, store, id) {
     gotCh
   );
   if (!m.ok) return metaFail(m);
-  // 状态副档单独写：它只是「可读性」的廉价判定，与 meta 短暂不一致的后果与原先同类。
-  // 进度迁移（replace 专用）与它并行：CAS 已成功，章表必然变 → 迁移不会白做。
+  // 进度迁移（replace 专用）：CAS 已成功，章表必然变 → 迁移不会白做。
   const progP =
     op !== 'append'
       ? migrateProgress(store, id, (p) => {
@@ -444,7 +443,7 @@ async function apiUpdateChapters(req, env, store, id) {
             : { ch: 1, ratio: 0, updatedAt: Date.now() };
         })
       : Promise.resolve();
-  await Promise.all([progP, putStatus(store, id, 'creating')]);
+  await progP;
   return json({ ok: true, op, cleanVer: m.meta.cleanVer, chapterKeys: m.out });
 }
 
@@ -549,10 +548,8 @@ async function apiPublish(req, env, store, id) {
   // 失败落点：CAS 已成功（meta 已 ready），书留在回收站里可恢复可重试 —— 安全侧。
   const trash2 = await readTrash(store);
   if (trash2.books.some((b) => b.id === id)) {
-    // R4：meta.status 已在 CAS 里写成 ready，副档（st/<id>）滞后会让「目录能开、每章
-    // 409」——apiBookMeta 判 meta、apiChapter 判副档。拒绝前尽力同步副档；书留回收站
-    // 可恢复、可重发发布，失败落在安全侧。
-    await putStatus(store, id, 'ready').catch(() => {});
+    // meta.status 已在 CAS 里写成 ready，但索引没上架（书留回收站可恢复、可重发发布），
+    // 读侧按 meta.status + 在架判定返回 404/409 —— 安全侧。
     return json({ error: '该书在回收站中，请先恢复再发布' }, 409);
   }
   // #145 P3-6：同名在架终判。createBook 的判重只读索引快照，两个标签页同书名并发新建时两份
@@ -562,9 +559,9 @@ async function apiPublish(req, env, store, id) {
   // 判据要全量索引（1+K 读）→ 两重门控：① 只查**首次发布**（old 空）——重复发布时书早就在
   //   架，后来者想同名上架过不了它自己那次首刊，本处再查纯属重复劳动（restore 直通索引是
   //   唯一绕路，而恢复是用户显式动作、撞名由 create 期判重兜）；
-  //   ② K≤4（≈1000 本）才做。账面最坏（不含全量读）44：入口 readBook 1 + 抽样 3 +
+  //   ② K≤4（≈1000 本）才做。账面最坏（不含全量读）43：入口 readBook 1 + 抽样 3 +
   //      单书索引 2 + trash 1 + 孤儿删 ≤24 + mutateMeta 3 试 6 + 进度重读 1 + trash2 1 +
-  //      putStatus 1 + idx.save 4；再加全量读 1+K → K≤4 时 49，贴 50 硬顶。
+  //      idx.save 4；再加全量读 1+K → K≤4 时 48，留 2 子请求余量。
   //      （#145 复验 R5：原注释「~35 + ≤9」漏计孤儿批与 CAS 重试，实算 K≤8 时 52~53 > 50，
   //      按错误算术放行；2000 本 + 24 孤儿 + 3 次 CAS 冲突的复合最坏会撞平台硬失败。）
   //   更大库跳过（create 期判重 + 客户端 askDup 已覆盖绝大部分，且万本级库上「读全量索引换
@@ -584,32 +581,24 @@ async function apiPublish(req, env, store, id) {
     }
     if (full) {
       const clash = (full.books || []).find((b) => b.id !== id && normTitle(b.title) === normTitle(meta.title));
-      if (clash) {
-        await putStatus(store, id, 'ready').catch(() => {}); // 同 trash2 分支：副档对齐 meta
-        return json({ error: '书架已有同名的《' + clash.title + '》，请改名或删除其中一本后再发布' }, 409);
-      }
+      if (clash) return json({ error: '书架已有同名的《' + clash.title + '》，请改名或删除其中一本后再发布' }, 409);
     }
   }
   idx.upsert(id, indexEntryFromMeta(meta, { pinned: !!(old && old.pinned) || !!meta.pinned, prog }));
-  // 2026-12-03 复查 P3：副档先落、索引后落（不再 Promise.all）。并行时副档写失败会 reject，
-  // 但索引可能已保存 → 客户端收到 500、书已上架却每章 409（要等下次发布才愈合）。
-  // 串行只多 1 个 RTT（子请求数不变）；副档失败时索引未动，重发发布即可。
+  // meta 的 status 已在前面 CAS 写成 ready；上架只剩索引这一次写（permission/孤儿字段清理由下面
+  // mutateMeta 收尾）。save 失败（如撞 50 硬顶）→ 书留 ready 但未在架，重发发布即可。
   // #145 R9：save 撞 CAS 冲突会自己重放（默认最多 2 次），而重放的 upsert 是无条件上架 ——
   // 上面两处 trash 复检**都在这段窗口之前**。allowUpsert 让重放前再复检一次回收站：命中就不写盘，
-  // 书留在回收站（不会双态）。成本只在「撞冲突」这条并发彩票路径上多 1 读 + 1 读 trash，
-  // 下面 49 的账面（不含重放开销，见上）不受影响。
-  await putStatus(store, id, 'ready');
+  // 书留在回收站（不会双态）。成本只在「撞冲突」这条并发彩票路径上多 1 读 + 1 读 trash。
   const saved = await idx.save({
     bak: true,
     allowUpsert: async () => !(await readTrash(store)).books.some((b) => b.id === id),
   });
   if (saved && Array.isArray(saved.skipped) && saved.skipped.includes(id)) {
-    // 重放期间书进了回收站：索引里没有它（无副本可对齐），meta.status 却已在 CAS 里写成 ready。
-    // 与上面两处 409 同一处理：先把副档对齐 meta（否则「目录能开、每章 409」），再按在回收站拒绝。
-    await putStatus(store, id, 'ready').catch(() => {});
+    // 重放期间书进了回收站：索引里没有它，按在回收站拒绝（meta 已 ready，已留回收站可恢复）。
     return json({ error: '该书在回收站中，请先恢复再发布' }, 409);
   }
-  // 发布已完整成功（终判通过、副档与索引都落盘）→ 这时才允许丢弃 replace 的原书快照，
+  // 发布已完整成功（终判通过、索引落盘）→ 这时才允许丢弃 replace 的原书快照，
   // 并清掉 append 批次登记。二者都保留到所有 409 出口之后：否则「CAS 已 ready、终判却 409」
   // 时 pending 已丢，客户端/回滚无法再按令牌截断半批。
   if (Array.isArray(meta.prev?.chapters) || meta.pending) {
@@ -653,7 +642,7 @@ async function apiPublish(req, env, store, id) {
 
 /** 上传中断后「恢复到可读态」（R150 P1-3）。
  *
- * 背景：apiUpdateChapters 先把 meta.status 与状态副档**一起**写成 creating（publish 前不可读），
+ * 背景：apiUpdateChapters 先把 meta.status 写成 creating（publish 前不可读），
  * 之后客户端才 bulk 传正文、最后 publish。弱网在 bulk 阶段中断（移动网络最常见的失败点）时，
  * 书就永久停在 creating：读章 409「书正在更新中」、章节编辑器 409、回收站恢复 409 ——
  * 用户看到的是「书还在、点开提示更新中」，除了整本重传没有任何自救路径。
@@ -780,27 +769,21 @@ async function apiRollback(req, env, store, id) {
   // （软删只写 trash + 摘索引、不碰 meta，这边 CAS 照常成功）→ 此时若直接 upsert，书被
   // 「复活」成在架+回收站双态，随后回收站过期清理会删掉一本在架书的正文与 meta。
   // 失败落点：meta 已 ready（恢复判据放行 ready），书留回收站可恢复 —— 安全侧。
-  // putStatus 对齐副档：ready 已 CAS 落盘，副档滞后会留「可恢复、恢复回来每章 409」的错位。
+  // meta.status 已在 CAS 落盘为 ready；若书同时在回收站则按 409 拒绝（不会双态上架）。
   const trash2 = await readTrash(store);
   if (trash2.books.some((b) => b.id === id)) {
-    await putStatus(store, id, 'ready').catch(() => {});
     return json({ error: '该书已在回收站中，如需找回请先恢复' }, 409);
   }
   const old = idx.get(id);
   idx.upsert(id, indexEntryFromMeta(meta, { pinned: !!(old && old.pinned) || !!meta.pinned, prog: old && old.prog }));
-  // 副档与索引同一步对齐：只写 meta 不写副档会留下「目录能开、每章 409」的错位。
   // #145 R9 同款：save 撞 CAS 冲突会自重放，而重放的 upsert 是无条件上架 → allowUpsert
   // 让重放前再复检一次回收站，命中就不写盘（书留回收站，不会双态）。
-  // 2026-12-03 复查 P3：与 apiPublish 同一写序（副档先落、索引后落）。并行时副档写失败
-  // 会 reject 但索引可能已保存 → 回滚成功却被告知 500；串行只多 1 个 RTT。
-  await putStatus(store, id, 'ready');
   const saved = await idx.save({
     bak: true,
     allowUpsert: async () => !(await readTrash(store)).books.some((b) => b.id === id),
   });
   if (saved && Array.isArray(saved.skipped) && saved.skipped.includes(id)) {
     // 重放期间书被并发软删：索引实际没写回，meta 却已 ready。不能谎报 rolledBack。
-    await putStatus(store, id, 'ready').catch(() => {});
     return json({ error: '该书已在回收站中，如需找回请先恢复' }, 409);
   }
   return json({
@@ -986,9 +969,9 @@ async function apiPatchBook(req, store, id) {
  * 只放行已发布书：replace/append 期间书处于 creating，旧正文不应被读到（与 bookMeta/export 一致）；
  * 也避免「replace 后旧 key 正文残留、发布抽样未命中」时旧正文顶着新章表长期被读。 */
 async function apiChapter(store, id, key, req) {
-  // 读 meta 同时拿「状态 + 当前章表」：以前只读 20B 状态副档，无法判断 key 是否还在章表里；
-  // 现在三读并发（meta / 正文 / 在架 root.map），正常 ready 路径仍是 3 次 getText，
-  // 不因翻页热路径多付一次往返。creating/已删时可能白读一次正文，换错误码正确。
+  // 读 meta 同时拿「状态 + 当前章表」：单读一个 ~20B 状态标记不够用（无法判断 key 是否还在
+  // 章表里；早期状态副档已删）；现在三读并发（meta / 正文 / 在架 root.map），正常 ready 路径
+  // 仍是 3 次 getText，不因翻页热路径多付一次往返。creating/已删时可能白读一次正文，换错误码正确。
   // 2026-12-04 审计 P2：还必须在当前章表里核对 key。replace 的旧 key、删章失败留下的 orphan
   // 都可能仍存在正文对象；只凭 status ready + 在架会把它们继续当合法章节返回。
   const [meta, t, onShelf] = await Promise.all([

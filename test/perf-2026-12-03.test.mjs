@@ -1,9 +1,9 @@
 /* perf-2026-12-03.test.mjs — 性能改造（P0/P1）的回归
  *
  * P0 钉三件事：
- *   1. 章节读取的「状态副档」与「正文」必须**并发**发出 —— 串行会让每翻一页多付一轮
+ *   1. 章节读取的「meta（状态 + 章表）」与「正文」必须**并发**发出 —— 串行会让每翻一页多付一轮
  *      R2 往返（本项目最贵的固定成本）。
- *   2. 并发**不得**增加正常路径的 R2 读次数（仍为副档 1 + 正文 1）—— 否则省下的
+ *   2. 并发**不得**增加正常路径的 R2 读次数（仍为 meta 1 + 正文 1 + 在架守卫 1）—— 否则省下的
  *      延迟会拿 R2 Class B 额度去换。
  *   3. 并发引入的越权面：书在 creating 态时正文对象可能已经存在，此时必须 409，
  *      绝不能因为「正文读到了」就回吐（旧串行实现天然不会，并发后必须显式守住）。
@@ -35,7 +35,7 @@ function bodyOf(src, name) {
 }
 
 /** 在途并发探针：每次 getText 挂起一小段，记录「同时在飞」的最大数量。
- *  串行实现的峰值恒为 1；Promise.all 实现为 2（副档 + 正文）。 */
+ *  串行实现的峰值恒为 1；Promise.all 实现为 2+（meta + 正文 [+ 在架守卫]）。 */
 function concurrencyProbe(base, delayMs = 5) {
   let inflight = 0;
   let peak = 0;
@@ -55,7 +55,7 @@ function concurrencyProbe(base, delayMs = 5) {
   return { store, peak: () => peak };
 }
 
-test('章节读取：副档与正文必须并发发出（串行会多付一轮 R2 往返）', async () => {
+test('章节读取：meta 与正文必须并发发出（串行会多付一轮 R2 往返）', async () => {
   const base = memStore();
   const cookie = await login(base);
   const { id, keys } = await makeReadyBook(base, cookie, '并发探针', 2);
@@ -63,10 +63,10 @@ test('章节读取：副档与正文必须并发发出（串行会多付一轮 R
   const { store, peak } = concurrencyProbe(base);
   const r = await call(store, req(`/api/books/${id}/chapters/${keys[0]}`, { cookie }));
   assert.equal(r.status, 200, JSON.stringify(r.data));
-  assert.ok(peak() >= 2, `应观察到副档与正文同时在途，实际峰值 ${peak()}（=1 说明又退回串行）`);
+  assert.ok(peak() >= 2, `应观察到 meta 与正文同时在途，实际峰值 ${peak()}（=1 说明又退回串行）`);
 });
 
-test('章节读取：并发后正常路径 R2 读次数（副档 1 + 正文 1 + 在架守卫 1）', async () => {
+test('章节读取：并发后正常路径 R2 读次数（meta 1 + 正文 1 + 在架守卫 1）', async () => {
   const base = memStore();
   const cookie = await login(base);
   const { id, keys } = await makeReadyBook(base, cookie, '读次数', 2);
@@ -76,9 +76,9 @@ test('章节读取：并发后正常路径 R2 读次数（副档 1 + 正文 1 + 
   const r = await call(cs, req(`/api/books/${id}/chapters/${keys[1]}`, { cookie }));
   assert.equal(r.status, 200, JSON.stringify(r.data));
   assert.equal(r.data, '第' + keys[1] + '章正文', '正文内容必须原样返回');
-  // 2026-12-03 复查 P2：软删后 meta/副档仍是 ready，必须再读一次 root.map 判在架，
+  // 2026-12-03 复查 P2：软删后 meta 仍是 ready，必须再读一次 root.map 判在架，
   // 否则知道 id 的人仍可从直链读已删除的书。root 只读 map、不加载分片。
-  assert.equal(cs._count.get - before, 3, `正常 ready 路径应恰好 3 次 getText（副档/正文/在架），实际 ${cs._count.get - before}`);
+  assert.equal(cs._count.get - before, 3, `正常 ready 路径应恰好 3 次 getText（meta/正文/在架），实际 ${cs._count.get - before}`);
 });
 
 test('章节读取：creating 态即使正文可读也必须 409 且不回吐正文', async () => {

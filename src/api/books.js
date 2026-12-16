@@ -9,7 +9,6 @@ import { TRASH_DAYS, CHAPTER_MAX, TAG_MAX } from '../../public/js/shared-const.j
 import { normTitle } from '../../public/js/shared-text.js';
 import { json, readJsonBody, getWithEtag, tryParseJson } from '../core/base.js';
 import { KEY, KEY_IDX, IDX_SHARD_MAX } from '../core/const.js';
-import { putStatus } from '../store/book.js';
 import { indexEntryFromMeta } from '../store/entry.js';
 import { openIndex } from '../store/open.js';
 import { safeStr, shardCapExceeded, readIndex, newId, looksRoot, IDX_SHARD_CAP } from '../store/shard.js';
@@ -217,14 +216,7 @@ async function createBookRecord(store, input) {
   };
   // 新 id 的首次写：此刻盘上还没有这本书，不存在「并发读—改—写」面 → 刻意**不**走 mutateMeta
   // （CAS 只会白花一次读）。同类的首发路径见 apiPutChapter / apiBlob 等。
-  // 先落 meta 再落副档；副档失败时把刚写的 meta 删掉，避免返回 500 却留下无人认领的草稿。
   await store.putText(KEY.book(id), JSON.stringify(meta));
-  try {
-    await putStatus(store, id, 'creating');
-  } catch (e) {
-    await store.delete(KEY.book(id)).catch(() => {});
-    throw e;
-  }
   return json({ ok: true, duplicate: false, id, chapterKeys: chTable.map((c) => c.key) });
 }
 

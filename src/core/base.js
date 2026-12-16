@@ -220,15 +220,6 @@ async function mutateMeta(store, id, mutate, pre = null, tries = IDX_SAVE_TRIES)
 const metaFail = (m, msg = '并发冲突，请重试') =>
   m.abort || (m.code === 'missing' ? json({ error: '书不存在' }, 404) : json({ error: msg }, 409));
 
-async function readJson(store, key, fallback) {
-  const t = await store.getText(key);
-  if (t == null) return fallback;
-  try {
-    return JSON.parse(t);
-  } catch {
-    return fallback;
-  }
-}
 const tryParseJson = (t) => {
   try {
     return t != null ? JSON.parse(t) : null;
@@ -238,4 +229,4 @@ const tryParseJson = (t) => {
 };
 
 /* 供其他模块 / router.js 使用（集中导出，避免改动声明行） */
-export { json, notFound, dropBody, readBodyBytes, readBodyText, readJsonBody, enc, escXml, safeEqual, b64urlEncode, b64urlDecode, clientIp, getWithEtag, putIf, mutateMeta, metaFail, readJson, tryParseJson };
+export { json, notFound, dropBody, readBodyBytes, readBodyText, readJsonBody, enc, escXml, safeEqual, b64urlEncode, b64urlDecode, clientIp, getWithEtag, putIf, mutateMeta, metaFail, tryParseJson };

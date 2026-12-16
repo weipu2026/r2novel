@@ -367,3 +367,32 @@ test('封面：书名末字是 emoji 时不得切出孤立代理项（U+FFFD）'
   assert.ok(!r.text.includes('\uFFFD'), '书名末尾的 emoji 被切掉一半（孤立代理项会编码成 U+FFFD，封面显示 �）');
   assert.match(r.text, /…<\/text>/, '超长书名仍应以省略号结尾');
 });
+
+test('封面：emoji 落在折行处不得被劈成两半（按 UTF-16 单元遍历的回归）', async () => {
+  const store = memStore();
+  const cookie = await login(store);
+  // 7.2em 行宽：'六字书名测试a' 7×1 + 0.56 = 7.56 → 第 1 行满，紧随其后的 emoji 正好跨行
+  const { id } = await makeReadyBook(store, cookie, '六字书名测试a😀😀😀😀😀😀😀😀', 2);
+  const r = await call(store, req(`/cover/${id}.svg`, { cookie }));
+  assert.equal(r.status, 200);
+  assert.ok(!r.text.includes('\uFFFD'), '折行处 emoji 被拆成孤立代理项 → 封面出现 �');
+  assert.ok(r.text.includes('😀'), '书名里的 emoji 应原样保留');
+});
+
+test('封面：root.map 滞后（片里有、map 缺）不得把在架书误判 404', async () => {
+  const store = memStore();
+  const cookie = await login(store);
+  const { id } = await makeReadyBook(store, cookie, '滞后书', 2);
+  // 复刻 root 滞后：书仍在 s0 片里，root.map 却少了这一条（indexHas 会直接返回 false）
+  const shard = JSON.stringify({ books: [entry(id, '滞后书')] });
+  await store.putText('meta/idx/s0.json', shard);
+  await store.putText('meta/idx/s0.json.bak', shard);
+  const root = JSON.stringify({ v: 2, shards: 1, map: {} });
+  await store.putText('meta/idx/root.json', root);
+  await store.putText('meta/idx/root.json.bak', root);
+
+  const r = await call(store, req(`/cover/${id}.svg`, { cookie }));
+  assert.equal(r.status, 200, 'root.map 漏项时须与 apiBookMeta 同款全量确认，不能直接 404');
+  const ex = await call(store, req(`/export/${id}.txt`, { cookie }));
+  assert.notEqual(ex.status, 404, '/export 与 /cover 共用同一在架判据');
+});

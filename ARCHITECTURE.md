@@ -40,7 +40,7 @@ public/
 scripts/dev-server.mjs  本地 :8088，自动读 .dev.vars；R2NOVEL_DATA=<不含斜杠的相对名> 换数据目录
 scripts/verify-deploy.mjs 部署后核验：拉生产静态文件与仓库哈希比对（CI 最后一步自动跑）
 test/                   746 项单测（65 文件；opds-2026-12-10.test.mjs = OPDS ETag/304·搜索·封面·长书原件兜底；index-shards.test.mjs = 分片专项；mobile-reader.test.mjs = 手机阅读器 P0–P2；ui-polish-2026-12-06.test.mjs = UI 收口；ui-filter-responsive.test.mjs = 筛选响应式；ui-card-2026-12-06.test.mjs = 桌面卡四标签/左下星标；trash-backup.test.mjs = 索引备份清理；_dom-stub.mjs = 前端 UI 模块的零依赖 DOM 桩）；.ui-tests/（gitignored）多套 Playwright 回归
-数据布局（R2）: meta/idx/{root,s<N>}.json(+.bak) 书架索引 v2 分片 + meta/<id>.json + meta/sec/st/<id> + text/<id>/<key>.txt
+数据布局（R2）: meta/idx/{root,s<N>}.json(+.bak) 书架索引 v2 分片 + meta/<id>.json + text/<id>/<key>.txt
                 + raw/<id>.txt + progress/<id>.json + meta/trash.json + meta/index.json(v1 冻结快照)
 ```
 
@@ -228,10 +228,10 @@ test/                   746 项单测（65 文件；opds-2026-12-10.test.mjs = O
   不单独复位会在共享设备上残留书名/阅读偏好（下一用户一动控件还把旧偏好写回 localStorage）
 - **批量剪选下沉为纯函数 `store.pruneSelection`**：筛选变化后不剪选，用户换关键词再点删除会
   连带删掉视野外的书 —— 这段逻辑必须在单测里真正执行，不能内联在 `renderShelf` 里
-- **章节读取必须并发取「状态副档 + 正文」**（`apiChapter` 的 `Promise.all`）：副档只决定错误码
-  （404/409），不决定正文要不要读，串行等于每次翻页白付一整轮 R2 往返。代价是 creating/已删时
-  多读一次正文（多 1 次 Class B）；**但 creating 态必须仍返回 409、绝不回吐已读到的正文**。
-  `test/perf-2026-12-03.test.mjs` 两头都钉：并发峰值 ≥2、正常路径读次数仍为 2
+- **章节读取必须并发取「meta + 正文 + 在架守卫」**（`apiChapter` 的 `Promise.all`）：`meta` 决定错误码
+  （404/409，2026-12-16 起状态副档已删），不决定正文要不要读，串行等于每次翻页白付一整轮 R2 往返。
+  代价是 creating/已删时多读一次正文（多 1 次 Class B）；**但 creating 态必须仍返回 409、绝不回吐已读到的正文**。
+  `test/perf-2026-12-03.test.mjs` 两头都钉：并发峰值 ≥2、正常路径读次数仍为 3（meta/正文/在架）
 
 **千本规模与免费额度（2026-12-03 性能改造）**
 - **`IDX_SHARD_MAX` 不得调回 500**：写传播半径 = 单片书数，PATCH/进度落盘只重写所在那一片。

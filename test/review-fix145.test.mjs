@@ -433,7 +433,7 @@ test('P3-8 readTrash 形状校验：trash.json 结构坏时列表与 publish 链
     const store = memStore();
     const cookie = await login(store);
     const { id } = await makeReadyBook(store, cookie, '坏trash书', 2);
-    await store.putText(KEY.TRASH, bad); // 合法 JSON、结构错（readJson 不校验形状）
+    await store.putText(KEY.TRASH, bad); // 合法 JSON、结构错（parseTrash 之外的消费方也不校验形状）
     const r = await call(store, req('/api/trash', { cookie }));
     assert.equal(r.status, 200, `${bad} → 列表应 200`);
     assert.deepEqual(r.data.books, [], `${bad} → 归一为空表`);

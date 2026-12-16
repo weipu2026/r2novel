@@ -8,7 +8,6 @@
  *   P2 软删后 meta / 章节 / export / raw 直链不可读（restore 后恢复可读）
  *   P2 purge 批删除失败后队列不丢 key（下一轮续删到底）
  *   P2 客户端把 200 + 非法 JSON 当错误，而不是空书架
- *   P3 publish 副档先落、索引后落（副档失败时不得把书留在架外）
  *   P3 进度越界 clamp 走 CAS
  *   P3 newId 64 位熵格式
  */
@@ -211,32 +210,23 @@ test('P2 客户端：200 + 非法 JSON 必须抛错，不能当成空书架', as
   }
 });
 
-test('P3 publish：副档写失败时索引不得先落（避免 500 后书在架但每章 409）', async () => {
+test('P3 publish：上架只靠索引一次写，重复发布幂等（无状态副档后不再有"副档失败"路径）', async () => {
   const base = memStore();
   const cookie = await login(base);
   const draft = await makeDraftBook(base, cookie, '发布写序', 1);
   await call(base, req(`/api/books/${draft.id}/chapters/${draft.keys[0]}`, { method: 'PUT', cookie, body: '正文' }));
   await call(base, req(`/api/books/${draft.id}/raw`, { method: 'PUT', cookie, body: new TextEncoder().encode('raw') }));
 
-  let failed = false;
-  const faulty = {
-    ...base,
-    async putText(k, v) {
-      if (!failed && k === KEY.st(draft.id) && String(v).includes('"ready"')) {
-        failed = true;
-        throw new Error('injected status failure');
-      }
-      return base.putText(k, v);
-    },
-  };
-  const pub = await call(faulty, req(`/api/books/${draft.id}/publish`, { method: 'POST', cookie }));
-  assert.equal(pub.status, 500, '前置：副档写失败必须报错');
-  assert.ok(!(await readIdxBooks(base)).some((x) => x.id === draft.id), '副档失败时不得先写索引');
-
-  const retry = await call(base, req(`/api/books/${draft.id}/publish`, { method: 'POST', cookie }));
-  assert.equal(retry.status, 200, JSON.stringify(retry.data));
-  assert.ok((await readIdxBooks(base)).some((x) => x.id === draft.id), '重试后应上架');
+  // 第一次发布：meta.status 已 ready，索引落盘后才算上架
+  const pub = await call(base, req(`/api/books/${draft.id}/publish`, { method: 'POST', cookie }));
+  assert.equal(pub.status, 200, JSON.stringify(pub.data));
+  assert.ok((await readIdxBooks(base)).some((x) => x.id === draft.id), '发布后应在架');
   assert.equal((await call(base, req(`/api/books/${draft.id}/chapters/${draft.keys[0]}?v=1`, { cookie }))).status, 200);
+
+  // 重复发布幂等（不再写状态副档）
+  const again = await call(base, req(`/api/books/${draft.id}/publish`, { method: 'POST', cookie }));
+  assert.equal(again.status, 200, JSON.stringify(again.data));
+  assert.ok(![...base._map.keys()].some((k) => k.startsWith('meta/sec/st/')), '不应再写状态副档');
 });
 
 test('P3 进度越界 clamp：落盘 ch 压回末章，且后续写入不被旧值盖回', async () => {

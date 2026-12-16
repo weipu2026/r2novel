@@ -1252,25 +1252,25 @@ button.loadmore { display: block; margin: 14px auto 4px; padding: 8px 26px; font
   @keyframes sheetdrop { from { opacity: 0; transform: translateY(-6px); } }
   .sheet button:hover { background: var(--surface-1); }
   .sheet button.danger:hover { background: var(--danger-weak); }
-  .grid .card:not(.big):hover {
+  .grid .card:hover {
     box-shadow: var(--sh-2);
     transform: translateY(-2px);
   }
   .grid .card { transition: box-shadow var(--t-base) ease, transform var(--t-base) ease; }
-  /* ⚠️ 上面那条 hover 规则特异性 0,4,0（.grid + .card + :not(.big) + :hover），
-     会把挂在 .card 上的标记阴影整体覆盖掉（.card.pinned 0,2,0 / .card.picked.pinned 0,3,0
-     全都输给它）→ 桌面鼠标悬停置顶卡时金条直接消失，又因 .grid .card 带 transition，
-     表现为金条淡出再淡入。置顶原先挂子元素 .card-block（与作用于 .card 的 hover 不相干），
-     搬到 .card 上才暴露，所以这里按「标记 × hover」逐个把阴影合并回来。
-     特异性 0,5,0 稳压上面那条；位置也放在其后，双保险。
+  /* ⚠️ 上面那条 hover 规则特异性 0,3,0（.grid + .card + :hover），
+     会把挂在 .card 上的标记阴影整体覆盖掉（.card.pinned 0,2,0 直接输；.card.picked.pinned
+     0,3,0 与之相同但位置在前，同样输给它）→ 桌面鼠标悬停置顶卡时金条直接消失，又因
+     .grid .card 带 transition，表现为金条淡出再淡入。置顶原先挂子元素 .card-block
+     （与作用于 .card 的 hover 不相干），搬到 .card 上才暴露，所以这里按「标记 × hover」
+     逐个把阴影合并回来。特异性 0,4,0 稳压上面那条；位置也放在其后，双保险。
      注：.card.picked 的光环原本就有同样毛病（选中卡悬停时光环消失），一并修掉。 */
-  .grid .card.pinned:not(.big):hover {
+  .grid .card.pinned:hover {
     box-shadow: inset 3px 0 0 var(--mark), var(--sh-2);
   }
-  .grid .card.picked:not(.big):hover {
+  .grid .card.picked:hover {
     box-shadow: 0 0 0 2px var(--accent-weak), var(--sh-2);
   }
-  .grid .card.picked.pinned:not(.big):hover {
+  .grid .card.picked.pinned:hover {
     box-shadow: inset 3px 0 0 var(--mark), 0 0 0 2px var(--accent-weak), var(--sh-2);
   }
   .trash-item .t-acts button:hover { border-color: var(--accent); color: var(--accent); }
@@ -1453,10 +1453,10 @@ button.danger:hover { background: var(--danger-weak); }
 @media (hover: none) {
   .card { transition: transform var(--t-fast) ease; }
   .card:active { transform: scale(.985); } /* 内缩 1.5%：够察觉，又不晃眼 */
-  /* 触屏但宽 ≥900px（iPad 横屏）会同时命中桌面档的 `.grid .card:not(.big):hover`
-     （特异性 0,4,0，压过上面那条 0,2,0，按下时反被 hover 的 -2px 抬升吃掉）。
+  /* 触屏但宽 ≥900px（iPad 横屏）会同时命中桌面档的 `.grid .card:hover`
+     （特异性 0,3,0，压过上面那条 0,2,0，按下时反被 hover 的 -2px 抬升吃掉）。
      这里补一条同特异性的 :active，靠位置在后拿回按下态。 */
-  .grid .card:not(.big):active { transform: scale(.985); }
+  .grid .card:active { transform: scale(.985); }
   /* 无底色/浅底色控件：按下一层浅灰。
      底部操作单（.sheet）与弹层按钮没有 .ghost 类，要单独点名，否则最常用的
      「长按卡片 → 操作单」全程毫无反馈。 */

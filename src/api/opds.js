@@ -5,7 +5,7 @@
  * 路由/参数校验留在 src/router.js，跨模块约定见各函数注释。
  *
  * 2026-12-10：补三件阅读器实际会用到的东西 ——
- *   ① 目录/搜索的 ETag + 304（客户端轮询从「每次重下 37KB」降到 0 字节）；
+ *   ① 目录/搜索的 ETag + 304（响应体一变就换 ETag，命中时 0 字节）；
  *   ② 搜索 feed（rel="search"，按书名/作者/标签过滤）；
  *   ③ 动态 SVG 封面（rel="image"/"image/thumbnail"，不占存储）；
  *   ④ 长书（>40 章）导出回退上传原件（流式，1 次 R2 读，见 opdsExport）。
@@ -18,7 +18,7 @@ import { bruteTry, bruteClear } from '../core/brute.js';
 import { KEY, KEY_IDX } from '../core/const.js';
 import { readBook } from '../store/book.js';
 import { openIndex } from '../store/open.js';
-import { looksRoot, readIndex, indexHas } from '../store/shard.js';
+import { looksRoot, readIndex, indexHasRoot, inTrash } from '../store/shard.js';
 import { ifNoneMatch, notModified, PRIVATE_CC } from './idx-cache.js';
 
 /* 已验证正确的口令（isolate 级，不落盘）。OPDS 一次同步 = 1 页目录 + 100 张封面 + 若干整本，
@@ -154,6 +154,21 @@ async function* exportParts(meta, store) {
   yield enc.encode('\n');
 }
 
+/** /export 与 /cover 共用的在架判定，口径与 apiBookMeta 一致：
+ *  indexHasRoot 只读 root.map（1 次读）；root 滞后/损坏时不能把 ready 书判死 ——
+ *  回收站条目是强证据，否则全量读索引确认；索引不完整（读不出）按「在架」保守放行
+ *  （真值仍受鉴权保护）。
+ *  ⚠️ 不能退回 indexHas：它只在 root 缺失/损坏时回落 openIndex，root 有效但 map 漏项时
+ *  直接返回 false，会把在架书误判 404。 */
+async function onShelfSafe(store, id) {
+  const r = await indexHasRoot(store, id);
+  if (r === true) return true;
+  if (await inTrash(store, id)) return false;
+  const full = await readIndex(store).catch(() => null);
+  if (!full || (Array.isArray(full.incomplete) && full.incomplete.length)) return true;
+  return (full.books || []).some((b) => b.id === id);
+}
+
 /** GET /export/<id>.txt — 整本下载（流式拼章，Basic/Cookie 皆可）
  * 只放行已发布（status='ready'）的书：半成品/更新中的书可能缺正文或正在被覆盖，
  * 不应从阅读器下载通道泄露出去。 */
@@ -162,7 +177,7 @@ async function opdsExport(req, env, store, id) {
   if (!auth.ok) return auth.status === 429 ? opdsLocked(auth.retryAfterMs) : opds401();
   // 软删只摘索引、meta 仍是 ready（2026-12-03 复查 P2）：必须确认书仍在架，
   // 否则知道 id 的人可在保留期内从 /export 把「已删除」的书整本拉走。
-  const [meta, onShelf] = await Promise.all([readBook(store, id), indexHas(store, id)]);
+  const [meta, onShelf] = await Promise.all([readBook(store, id), onShelfSafe(store, id)]);
   if (!onShelf || !meta || meta.status !== 'ready' || !Array.isArray(meta.chapters) || !meta.chapters.length) {
     return json({ error: '书不存在或不可下载' }, 404);
   }
@@ -424,19 +439,22 @@ function opdsSearch(req, env, store) {
 
 const COVER_W = 600;
 const COVER_H = 800;
-/** 全角字符按 1em、半角按 0.56em 估宽（不引字体度量，够用且零依赖） */
+/** 全角字符按 1em、半角按 0.56em 估宽（不引字体度量，够用且零依赖）；emoji 等辅助平面字符按 1em。 */
 const charEm = (ch) =>
-  /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60]/.test(ch) ? 1 : ch === ' ' ? 0.34 : 0.56;
+  ch.codePointAt(0) > 0xffff || /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60]/.test(ch) ? 1 : ch === ' ' ? 0.34 : 0.56;
 
 /** 书名折行：最多 maxLines 行、每行 maxEm，溢出用省略号。 */
 function wrapTitle(title, maxEm = 7.2, maxLines = 5) {
   const s = String(title || '').trim() || '未命名';
+  // ⚠️ 按**码点**遍历（Array.from）：emoji 是代理对，用 s[i] 按 UTF-16 单元切会把一个 emoji
+  //    劈成两半，行尾留孤立代理项，编码成 UTF-8 后变成 U+FFFD（封面显示 `�`）。
+  const cps = Array.from(s);
   const lines = [];
   let cur = '';
   let w = 0;
   let i = 0;
-  for (; i < s.length; i++) {
-    const ch = s[i];
+  for (; i < cps.length; i++) {
+    const ch = cps[i];
     const cw = charEm(ch);
     if (w + cw > maxEm && cur) {
       lines.push(cur);
@@ -452,9 +470,8 @@ function wrapTitle(title, maxEm = 7.2, maxLines = 5) {
     return lines;
   }
   // 已经满行：还有剩余就截断最后一行加省略号；正好放完则不动
-  // ⚠️ 按**码点**切（Array.from），不能用 `.replace(/.$/, '')`：`.` 只匹配一个 UTF-16 单元，
-  // 末字是 emoji 时会切掉低代理项、留下孤立高代理项，编码成 UTF-8 后变成 U+FFFD（封面显示 `�`）。
-  if (cur || i < s.length) lines[maxLines - 1] = Array.from(lines[maxLines - 1]).slice(0, -1).join('') + '…';
+  // ⚠️ 截断同样按码点切（Array.from），否则末字是 emoji 时会切掉低代理项、留下孤立高代理项。
+  if (cur || i < cps.length) lines[maxLines - 1] = Array.from(lines[maxLines - 1]).slice(0, -1).join('') + '…';
   return lines;
 }
 
@@ -508,7 +525,7 @@ ${authorSvg}
 async function opdsCover(req, env, store, id) {
   const auth = await opdsAuth(req, env, store, true);
   if (!auth.ok) return auth.status === 429 ? opdsLocked(auth.retryAfterMs) : opds401();
-  const [meta, onShelf] = await Promise.all([readBook(store, id), indexHas(store, id)]);
+  const [meta, onShelf] = await Promise.all([readBook(store, id), onShelfSafe(store, id)]);
   if (!onShelf || !meta || meta.status !== 'ready') return json({ error: '封面不存在' }, 404);
   return new Response(renderCover(meta), {
     status: 200,

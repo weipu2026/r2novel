@@ -185,7 +185,7 @@ async function purgeOnce(store, id, maxDel = PURGE_BATCH) {
     entry = { ...entry, purge: left, ...(nextCursor ? { purgeCursor: nextCursor } : {}) };
   } else {
     done = true;
-    await Promise.all([store.delete(KEY.raw(id)), store.delete(KEY.book(id)), store.delete(KEY.progress(id)), store.delete(KEY.st(id))]);
+    await Promise.all([store.delete(KEY.raw(id)), store.delete(KEY.book(id)), store.delete(KEY.progress(id))]);
     // 索引 .bak 是软删时的“删前快照”，不是正文；彻底删除后清掉其中的书目摘要，避免
     // 标题/作者/标签在备份里长期残留。尽力而为，失败不阻断已经完成的正文删除。
     await scrubIndexBackup(store, id).catch(() => {});

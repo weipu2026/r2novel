@@ -15,9 +15,6 @@ export const KEY = {
   TRASH: 'meta/trash.json',
   BRUTE: 'meta/sec/brute.json',
   book: (id) => `meta/${id}.json`,
-  // 章节读取用的状态副档（meta/sec/ 前缀被 diag 扫描排除，不会成「无主书」误报）：
-  // 让 GET 章节只读 ~20B 判定可读性，免每章请求都全量解析 meta（2000 章书 meta≈1MB JSON.parse/次）
-  st: (id) => `meta/sec/st/${id}.json`,
   text: (id, key) => `text/${id}/${key}.txt`,
   raw: (id) => `raw/${id}.txt`,
   progress: (id) => `progress/${id}.json`,

@@ -9,12 +9,12 @@
  *   R2  插章正文写失败补偿：409 + 章表/字数回退 + 无正文残留
  *   R3  restore 摘除写前的三种并发：purge 删光 → 409 回滚；并发恢复成功 → 200 不回滚；
  *       恢复后再软删 → 409「已被再次删除」
- *   R4  publish 两个 409 出口前同步 status 副档（st/<id>）；同名终判全量读故障 fail-open
+ *   R4  publish 的 trash 复检 409 后 meta 保持 ready、不上架；同名终判全量读故障 fail-open
  *   R5  同名终判的 K 门控：K=1 照跑（409）；K=5 跳过（200）
  *
  * B 组 · 源码级判据（正则带函数体结构，防注释同名喂假绿）：
  *   R1~R6 的写序/门控锚点（回放 sig、补偿 mutateMeta、vanished/redo 分流、
- *   putStatus 两处、shardCount<=4、trashRow 三态文案）。
+ *   回收站 409 出口、shardCount<=4、trashRow 三态文案）。
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -240,7 +240,7 @@ test('R3-c 摘除写前并发恢复+再软删 → 409「已被再次删除」且
   );
 });
 
-test('R4-a publish 的 trash 复检 409 → status 副档同步 ready（否则目录能开、每章 409）', async () => {
+test('R4-a publish 的 trash 复检 409 → meta 保持 ready 且不上架', async () => {
   const store = memStore();
   const cookie = await login(store);
   const { id } = await publishBook(store, cookie, '副档对齐书', 2);
@@ -263,7 +263,7 @@ test('R4-a publish 的 trash 复检 409 → status 副档同步 ready（否则�
     store.putTextIf = origIf;
   }
   assert.equal((await rawMeta(store, id)).status, 'ready', 'meta 已在 CAS 写成 ready');
-  assert.equal(JSON.parse(await store.getText(KEY.st(id))).s, 'ready', '副档必须对齐 meta：apiBookMeta 判 meta、apiChapter 判副档，滞后就「目录能开每章 409」');
+  assert.ok(!(await readIdxBooks(store)).some((b) => b.id === id), '书留回收站，不得上架（无副档可错位）');
 });
 
 test('R4-b 同名终判的全量读瞬时故障 → fail-open 放行（不 500，下一轮发布会再判）', async () => {
@@ -291,7 +291,7 @@ test('R4-b 同名终判的全量读瞬时故障 → fail-open 放行（不 500�
   assert.ok(failed > 0, '故障必须真的注入进 readIndex 的全量读（没打到就是空炮）');
 });
 
-test('R5-a K=1 同名人书在架 → publish 409 且副档同步（终判照跑）', async () => {
+test('R5-a K=1 同名人书在架 → publish 409 且 meta 保持 ready（终判照跑）', async () => {
   const store = memStore();
   const cookie = await login(store);
   const { id } = await publishBook(store, cookie, '撞名书架书', 2);
@@ -300,7 +300,7 @@ test('R5-a K=1 同名人书在架 → publish 409 且副档同步（终判照跑
   const r = await publish(store, cookie, id);
   assert.equal(r.status, 409, 'create 期判重互不可见时，发布首刊的同名终判是最后一道闸');
   assert.match(r.data.error, /同名/);
-  assert.equal(JSON.parse(await store.getText(KEY.st(id))).s, 'ready', 'clash 409 前副档同样要对齐 meta');
+  assert.equal((await rawMeta(store, id)).status, 'ready', 'clash 409 前 meta 已 ready（上架被拒，留作草稿/回收站可恢复）');
   assert.ok(!(await readIdxBooks(store)).some((b) => b.id === id), '不得 upsert 上架');
 });
 
@@ -359,25 +359,20 @@ test('B-R3 apiRestore：vanished/redo 分流 + readBook 判据 + 两条文案', 
   assert.match(body, /该书正在被彻底删除，恢复已中止/, 'vanished+回滚文案');
 });
 
-test('B-R4 apiPublish：两处 409 前 putStatus ready + 终判 readIndex try/catch', () => {
+test('B-R4 apiPublish：回收站 409 出口齐备（入口/复检/重放被拒）+ 终判 readIndex try/catch', () => {
   const src = routerSrc();
   const p = src.indexOf('async function apiPublish(');
   const body = src.slice(p, src.indexOf('\nasync function', p + 10));
-  const syncs = body.match(/putStatus\(store, id, 'ready'\)\.catch\(\(\) => \{\}\)/g) || [];
-  assert.ok(syncs.length >= 2, 'trash2 复检与 clash 两个 409 出口前都要同步副档');
-  // ⚠️ #145 R9 后同一文案的 409 出口变成 3 处（入口快照 / trash2 复检 / 重放被回收站拒绝），
-  // 原来的「lastIndexOf = 复检那一处」启发式随之失准（会指到函数末尾的新出口）。
-  // 改为**结构锚点**定位：先找到 trash2 那次读，再核它那一小段里的 409 与副档同步写序。
+  assert.ok(!body.includes('putStatus'), '状态副档已删除：apiPublish 不应再写副档');
+  assert.ok(!body.includes('KEY.st('), '状态副档已删除：不应再引用 KEY.st');
+  // 回收站三处 409 出口：入口快照 / trash2 复检 / 重放被回收站拒绝（saved.skipped）
+  assert.match(body, /const trash2 = await readTrash\(store\)/, '找不到 trash2 复检');
   const t2 = body.indexOf('const trash2 = await readTrash(store)');
-  assert.ok(t2 > 0, '找不到 trash2 复检');
-  const t2Blk = body.slice(t2, t2 + 700);
-  const t2msg = t2Blk.indexOf('该书在回收站中，请先恢复再发布');
-  assert.ok(t2msg > 0, 'trash2 复检命中时必须 409');
-  const t2sync = t2Blk.lastIndexOf("putStatus(store, id, 'ready')", t2msg);
-  assert.ok(t2sync > 0 && t2sync < t2msg, 'trash2 复检 409 之前要同步副档');
-  const clash409 = body.indexOf('书架已有同名');
-  assert.ok(clash409 > t2, '写序：trash2 复检在 upsert/同名终判之前');
-  assert.ok(body.lastIndexOf("putStatus(store, id, 'ready')", clash409) > clash409 - 400, 'clash 409 之前要同步副档');
+  const t2Blk = body.slice(t2, t2 + 400);
+  assert.ok(t2Blk.includes('该书在回收站中，请先恢复再发布'), 'trash2 复检命中时必须 409');
+  assert.ok(body.indexOf('书架已有同名') > t2, '写序：trash2 复检在 upsert/同名终判之前');
+  assert.match(body, /saved\.skipped\.includes\(id\)/, '重放期间进回收站（skipped）必须仍有 409 出口');
+  // 同名终判的全量读必须 try/catch（瞬时抖动 fail-open）
   assert.match(body, /let full = null;\s*\n\s*try \{\s*\n\s*full = await readIndex\(store\);/, '全量读必须 try/catch（瞬时抖动 fail-open）');
   assert.match(body, /if \(full\) \{/, '读失败 → full 保持 null → 跳过终判');
 });

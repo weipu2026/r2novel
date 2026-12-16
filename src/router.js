@@ -21,7 +21,8 @@
  *   delete(key)
  *
  * 子请求预算纪律（Workers Free 单请求 ≤50 个子请求）：
- *   - publish 只抽样 3 章校验，字数信任客户端 cleaner 统计，绝不逐章回读统计；
+ *   - publish 抽样校验首/中/尾章存在，字数信任客户端 cleaner 统计，绝不逐章回读统计；
+ *     最坏账面（含同名终判全量读）48，留 2 子请求余量；
  *   - 彻底删除单批 ≤30 章、惰性清扫每请求 ≤1 本、孤儿批次 ≤24，逐书固定开销
  *     （readBook + raw/meta/progress 删除 + 写 trash）叠加核账过，单路径最坏仍远低于 50；
  *     剩余 keys 存 trash 条目 purge 字段，客户端续调直至 done。
@@ -29,7 +30,7 @@
  * 模块地图（#149 P2 拆分，本文件只剩路由表）：
  *   core/   常量 · HTTP/请求体/etag 助手 · 防爆破 · 会话鉴权   —— 无业务语义，被上面单向依赖
  *   store/  索引分片与自愈 · 单书 meta · 摘要条目 · 删除清理   —— 数据真源，不碰 HTTP
- *   api/    一类端点一个文件（auth/books/chapters/progress/batch/trash/diag/opds）
+ *   api/    一类端点一个文件（auth/books/chapters/progress/batch/trash/diag/idx-cache/opds）
  *   本文件   handleApi 分发 + handleRequest 入口；对外仍 re-export KEY/openIndex/diagPageAlloc
  */
 

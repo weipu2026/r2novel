@@ -237,7 +237,7 @@ r2novel/
 │   ├── store/             存储层：索引与回收站的真源，不碰 HTTP
 │   │   ├── shard.js       书架索引 v2：分片 / 摘要对账 / handle 保存（CAS 重放收口在 save 内）
 │   │   ├── open.js        索引打开与自愈：v1 迁移 / root 重建 / openIndex
-│   │   ├── book.js        单书 meta 与可读性副档读取
+│   │   ├── book.js        单书 meta 读取
 │   │   ├── entry.js       meta → 书架索引摘要条目
 │   │   └── gc.js          彻底删除 / 孤儿章节惰性清扫
 │   └── api/               接口层：一类端点一个文件，参数校验 + 调 store

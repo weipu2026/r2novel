@@ -45,37 +45,35 @@ async function makeReadyBook(store, cookie, title, n) {
 
 const basic = (u, p) => 'Basic ' + Buffer.from(`${u}:${p}`).toString('base64');
 
-/* ---------------- ① 章节读取状态副档 ---------------- */
+/* ---------------- ① 章节读取状态判定（只读 meta，已无状态副档） ---------------- */
 
-test('副档：creating 挡读 409，publish 放行 200 并写入 {s:ready} 副档', async () => {
+test('状态：creating 挡读 409，publish 放行 200，且全程不写状态副档', async () => {
   const store = memStore();
   const cookie = await login(store);
   const chapters = ['第一章 x'];
   const r0 = await call(store, req('/api/books', { method: 'POST', cookie, body: { title: '副档书', chapters, wordCount: 5 } }));
   const id = r0.data.id;
-  // 未发布（creating）：副档已写入，章节挡读
-  let st = JSON.parse(await store.getText(`meta/sec/st/${id}.json`));
-  assert.equal(st.s, 'creating', '建书时应写 creating 副档');
+  // 未发布（creating）：meta.status 判 creating，章节挡读
+  assert.ok(![...store._map.keys()].some((k) => k.startsWith('meta/sec/st/')), '建书不应再写状态副档');
   let r = await call(store, req(`/api/books/${id}/chapters/1`, { cookie }));
   assert.equal(r.status, 409, 'creating 状态应挡读');
-  // 发布 → 200 且副档翻转
+  // 发布 → 200 且读侧放行
   await call(store, req(`/api/books/${id}/chapters/1`, { method: 'PUT', cookie, body: '正文' }));
   await call(store, req(`/api/books/${id}/publish`, { method: 'POST', cookie }));
-  st = JSON.parse(await store.getText(`meta/sec/st/${id}.json`));
-  assert.equal(st.s, 'ready', '发布后副档应为 ready');
   r = await call(store, req(`/api/books/${id}/chapters/1`, { cookie }));
   assert.equal(r.status, 200);
   assert.equal(r.text, '正文');
+  assert.ok(![...store._map.keys()].some((k) => k.startsWith('meta/sec/st/')), '发布也不应再写状态副档');
 });
 
-test('副档：老书无副档时回落 meta 判定；GET 不产生补写副作用（第二轮 P2）', async () => {
+test('状态：章节读取只读 meta，GET 不产生任何写副作用', async () => {
   const store = memStore();
   const cookie = await login(store);
   const id = await makeReadyBook(store, cookie, '老书', 2);
-  store._map.delete(`meta/sec/st/${id}.json`); // 模拟存量书
+  const keysBefore = [...store._map.keys()].sort().join('\n');
   const r = await call(store, req(`/api/books/${id}/chapters/1`, { cookie }));
-  assert.equal(r.status, 200, '无副档应回落 meta 放行 ready 书');
-  assert.equal(await store.getText(`meta/sec/st/${id}.json`), null, 'GET 不得补写副档：读接口不产生写副作用');
+  assert.equal(r.status, 200, 'ready 书按 meta 放行');
+  assert.equal([...store._map.keys()].sort().join('\n'), keysBefore, 'GET 不得补写任何键（读接口不产生写副作用）');
 });
 
 /* ---------------- ② 进度镜像只在换章时更新 ---------------- */

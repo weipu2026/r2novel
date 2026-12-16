@@ -51,8 +51,13 @@ test('翻页分区：左侧窄边回退，其余前进', () => {
   assert.match(js, /page\(back \? -1 : 1\);/, '分区结果必须交给 page()');
   assert.match(
     js,
-    /function page\(dir\) \{\s*const el = els\.scroll;\s*el\.scrollTop \+= dir \* el\.clientHeight \* 0\.9;/,
-    '轻点翻页复用键盘 PageUp/PageDown 的 page()：一屏按 0.9 高度，留出上下文'
+    /function page\(dir\) \{[\s\S]{0,700}?pageWindow\(lay\.tops, lay\.lh, el\.scrollTop, el\.clientHeight, lay\.maxH, dir\)/,
+    '轻点翻页复用键盘 PageUp/PageDown 的 page()：按整行分页（2026-12-16），不再按 0.9 屏高滚一段'
+  );
+  assert.doesNotMatch(
+    js,
+    /function page\(dir\) \{[\s\S]{0,400}?el\.scrollTop \+= dir \* el\.clientHeight \* 0\.9;/,
+    '0.9 屏高步长不是行高整数倍，翻完顶底各挂半截行（见 test/reader-page-2026-12-16.test.mjs）'
   );
 });
 

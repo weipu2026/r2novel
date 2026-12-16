@@ -107,6 +107,20 @@ test/                   746 项单测（65 文件；opds-2026-12-10.test.mjs = O
 - 字号/行距调整先取 `curRatio()` 存 `typographyAnchor`，应用样式后下一帧按新高度恢复 `scrollTop`；
   滑杆 `pointerdown` 捕获、`pointerup/pointercancel/blur` 释放。拖动期间不得每帧重取锚点
   （否则落点逐帧漂移）。`updateProgressLine()` 仍要同步 `syncStepBtns()`，测试按函数体钉住。
+- **触屏轻点翻页按整行分页（2026-12-16）**：`page()` 不得再用 `scrollTop += clientHeight * 0.9`
+  这类像素步长（必出顶/底半截行）。行位置由 `pageLayout()` 实测、切页由纯函数 `pageWindow()` 决定：
+  新页首行顶对齐视口顶、末行底对齐视口底，零头用 `#readScroll.style.bottom` 把视口临时收窄吸收
+  （`#view-read` 背景必须是 `var(--read-bg)`，露出的底边才与正文同色）。几个必须保留的坑：
+  · 行距要用段落实测高度反推（`r.height / 行数`）——computed lineHeight 是 35.1px 而浏览器按 1/64px
+    排版是 35.09375px，长段落按 computed 递推会累积出半行错位；
+  · 测行坐标必须用 `art.offsetTop + (r.top - artRect.top)`——`#readArt.fade-in` 的 translateY(6px)
+    会让 `getBoundingClientRect` 整体平移，直接和滚动容器相减会把动画中期的偏移写进缓存；
+  · `resetPageLayout()` 必须在 `closeReader` / `renderChapter` / `applyPref` 调用（缓存键另有签名自愈）；
+  · 收窄后的底部留白 ≠ `#readScroll` 内，点击要由 `#view-read` 转发给同一 `onTapPage`；
+  · 末页不足一屏要从末行向上回填满屏，`pageWindow` 返回 null 且最后一行已完整可见时直接 `goto`
+    下一章（不要滚到底——那一滚会破坏顶部行顶对齐）。
+- `pageWindow` 的亚像素容差（EPS=1.5px）不能改回 0.5：收窄后 `clientHeight` 是取整整数，视口底
+  可能比行底矮不到 1px，容差过小会把最后一行误判为「没放完」，下一页从同一行重翻（每页重复一行）。
 
 **书架状态与乐观更新（app.js）**
 - `loadShelf()` 的本地快照**只在 `books` 为空时**使用。快照永远比内存旧，无条件拿它当第一帧，

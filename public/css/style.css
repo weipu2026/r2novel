@@ -387,7 +387,9 @@ li.pv-add .pv-btn { width: 100%; text-align: center; color: var(--accent); borde
 .ce-locked .ce-foot { cursor: progress; }
 
 /* 阅读器 */
-#view-read { position: relative; }
+/* 背景必须是阅读主题色：触屏翻页会把 #readScroll 底部临时收窄到整行边界，露出的底边
+   要与正文同色（否则像多了一条站点底色的横带）。桌面媒体查询里那条同名背景规则同步。 */
+#view-read { position: relative; background: var(--read-bg, var(--bg)); }
 /* 工具栏毛玻璃：跟随当前阅读主题色调（--read-chrome 由 reader.js 随主题写入），
    blur 把滚动正文融进工具栏——四主题下都不再是突兀的死黑条；
    backdrop-filter 不支持时退化为近实色，依然可读。
@@ -1145,7 +1147,7 @@ button.loadmore { display: block; margin: 14px auto 4px; padding: 8px 26px; font
   #loginForm button { padding: 14px; font-size: var(--fz-xl); border-radius: var(--r-md); }
 
   /* ============ 桌面阅读：左侧常驻目录 + 右正文（≥900px） ============ */
-  #view-read { max-width: none; margin: 0; background: var(--bg); }
+  #view-read { max-width: none; margin: 0; background: var(--read-bg, var(--bg)); }
 
   /* 目录侧栏 */
   .read-side {

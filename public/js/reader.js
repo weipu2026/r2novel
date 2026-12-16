@@ -217,7 +217,7 @@ export function bindReader(root, navCb, openedCb = null) {
   // 工具栏已改为常驻，不再轻点隐藏/唤出——原实现把 fixed 工具栏 translateY 滑出屏幕，
   // 但正文区 #readScroll 的 top/bottom 是写死的，滑走后上下反而露出与正文不同色的两条
   // 底带，正文区一点没变大：视觉脏、纯亏。详见 css 里 .read-top/.read-bar 处注释。
-  els.scroll.addEventListener('click', (e) => {
+  const onTapPage = (e) => {
     // 点到交互元素（按钮/输入框/选择区）不算「轻点正文」
     if (e.target.closest && e.target.closest('button, a, input, textarea, select, .ch-retry')) return;
     // 浮层开着时，这一下只负责收起浮层：不能再顺手翻页，否则「关面板」会带着跳一屏。
@@ -250,6 +250,13 @@ export function bindReader(root, navCb, openedCb = null) {
     if (!back && atBottom) { goto(state.cur + 1); return; }
     if (back && atTop) { goto(state.cur - 1, 1); return; }
     page(back ? -1 : 1);
+  };
+  els.scroll.addEventListener('click', onTapPage);
+  // 整行分页会临时收窄 #readScroll 的底部（最多一行高、章末只剩几行时更多），
+  // 收窄后露出的那一截是 #view-read 自身的底色，点在上面 target 不是 #readScroll：
+  // 补一条只认「点空白处（target === root）」的转发，否则底部留白点不动、像卡死。
+  els.root.addEventListener('click', (e) => {
+    if (e.target === els.root) onTapPage(e);
   });
   els.scroll.addEventListener('scroll', onScroll);
   // visibilitychange 两个方向都要管（转后台落盘、转前台与服务端对账），故与 pagehide 分开绑：
@@ -296,6 +303,7 @@ export function closeReader() {
   // #144 P3：正文区一并清空 —— 换书窗口（openBook 的 meta/进度还在拉）里旧书正文仍挂着，
   // 新书渲染完成前用户会先看到上一本书的正文闪现。openBook 渲染前会重填，无需保留。
   els.art.innerHTML = '';
+  resetPageLayout(); // 整行分页缓存与收窄高度都是上一本书的，一并复位
   progConfirmIdx = -1; // 确认态跨书残留的话，新书里第一次轻点进度线就会直接跳章（违反「轻点只预览」契约）
   // P2-9：设置面板与目录抽屉必须跟着关。旧实现只清 state 与正文：阅读中调完字号直接点返回，
   // 面板的「已展开」状态留在 DOM 上 → 开下一本书时它自己弹出来；抽屉里还挂着上一本书的
@@ -440,6 +448,7 @@ async function renderChapter(idx, restoreRatio) {
   state.renderRestoring = false;
   updateProgressLine(); // 章号此刻已定，成功/失败两路都该反映当前位置
   els.art.innerHTML = '';
+  resetPageLayout(); // 换章后行位置全变：旧缓存/旧收窄不能带进新章
   const ch = state.chapters[idx];
   // 未命中内存缓存时先摆一句「正在载入…」（2026-11-03 全站审计）：正文区上面已经清空，
   // 旧实现在这个往返里就是一块空白 —— 预取只覆盖前向两章，往回翻 / 跳章 / 弱网都会命中这条路径，
@@ -491,6 +500,7 @@ async function renderChapter(idx, restoreRatio) {
   const docFrag = renderParas(text, els.art, makeChHead(idx));
   docFrag.appendChild(makeChEnd(idx));
   els.art.replaceChildren(docFrag);
+  resetPageLayout(); // 新正文布局：清掉上一章的行缓存与高度收窄
   state.renderPending = false;
   // 翻章淡入：消除内容瞬间替换的生硬感（重排触发重播动画；系统减动效时 CSS 侧自动关闭）
   els.art.classList.remove('fade-in');
@@ -514,6 +524,12 @@ async function renderChapter(idx, restoreRatio) {
     });
   } else {
     saveProgress(); // 翻章即同步云端（一章一次写，频率低）：保证「最近阅读」排序跨设备准确
+    // 章首第一页：底部若会裁到半行，等一帧布局稳定后把视口底对齐到最后一个完整行。
+    // 与 restoreRatio 分支走 rAF 同样的迟到守卫（书 + 章 + 渲染令牌）。
+    requestAnimationFrame(() => {
+      if (state.book !== book || state.cur !== idx || state.renderSeq !== renderToken) return;
+      fitChapterTop();
+    });
   }
   markCur();
   // 预取后续两章（静默）。为什么不是只 +1：连续翻页是阅读的常态，+1 只够覆盖「紧接着的
@@ -1008,6 +1024,7 @@ function applyPref() {
     appliedTheme = state.pref.theme;
     renderPrefPanel();
   }
+  resetPageLayout(); // 字号 / 行距 / 字体都可能改排版：行缓存与高度收窄一律复位
 }
 
 const FS_MIN = 10, FS_MAX = 30, LH_MIN = 1.5, LH_MAX = 2.6;
@@ -1568,9 +1585,209 @@ function onKey(e) {
   }
 }
 
+/* ---------- 触屏翻页：按整行分页（2026-12-16） ----------
+ * 旧实现 `scrollTop += dir * clientHeight * 0.9`：步长既不是行高整数倍，也不看当前停在
+ * 行内哪个位置 → 翻出来的新页顶部/底部各挂半截行，再翻一次误差随机累积、还是半截。
+ * 现在实测当前章正文每一行的顶部 y（段落高度 = 行数 × lineHeight，段间 margin 由各段
+ * 首行真实 rect 体现，不假设等距网格），把视口当窗口按整行切页：新页首行顶对齐视口顶、
+ * 末行底对齐视口底；「行底到原始视口底」的零头用临时收窄 #readScroll 底部吸收（露出的是
+ * #view-read 的阅读主题底色，等同底部页脚留白），这样上下边缘都只出现完整行。
+ * 页面缓存按排版签名自愈（章 / 宽度 / 行高 / 字体 / 内容总高），换章、改字号行距、
+ * 转屏或地址栏伸缩后自动重新量，无需在各处挂失效钩子。 */
+
+let pageCache = null; // { key, lh, tops }
+let pageBaseBottom = null; // 未收窄时 #readScroll 的 computed bottom（px，含安全区）
+let pageCut = 0; // 当前施加在 bottom 上的收窄量（px）
+
+/** 清掉整行分页缓存并恢复被收窄的视口高度（换章 / 改字号行距 / 关阅读器） */
+function resetPageLayout() {
+  pageCache = null;
+  pageBaseBottom = null;
+  pageCut = 0;
+  if (els.scroll && els.scroll.style) els.scroll.style.bottom = '';
+}
+
+/** 按整行切页（纯函数，供 page() 与单测共用）。
+ *  tops：每行顶部 y（升序，行高恒为 lh）；top：当前 scrollTop；curH：当前可视高；
+ *  maxH：未收窄时的可视高；dir：+1 下一页 / -1 上一页。
+ *  返回 { y, h }（新 scrollTop 与新可视高）或 null（该方向已无整行可翻）。 */
+export function pageWindow(tops, lh, top, curH, maxH, dir) {
+  const n = tops ? tops.length : 0;
+  if (!n || !(lh > 0) || !(maxH > 0)) return null;
+  // 1.5px 亚像素余量：浏览器按 1/64px 排版、clientHeight 又是四舍五入的整数，
+  // 收窄后的视口底可比最后一行行底矮不到 1px —— 0.5px 容差会把它误判成「没放完」，
+  // 下一页从同一行再翻起（每页重复最后一行）。行盒底部有半行距空白，裁 1.5px 不碰字。
+  const EPS = 1.5;
+  const bottomOf = (i) => tops[i] + lh;
+  // 最后一个 bottom <= limit 的行（二分；lo 以下不参与）
+  const lastFitting = (lo, limit) => {
+    let a = lo, b = n - 1, ans = lo - 1;
+    while (a <= b) {
+      const m = (a + b) >> 1;
+      if (bottomOf(m) <= limit + EPS) { ans = m; a = m + 1; } else b = m - 1;
+    }
+    return ans;
+  };
+  if (dir > 0) {
+    const limit = top + Math.max(lh, Number(curH) || 0);
+    const j = lastFitting(0, limit); // 当前视口底部最后一个完整行
+    let start = j + 1; // 新页首行
+    if (start < 0) start = 0;
+    if (start >= n || tops[start] <= top + EPS) {
+      // 异常窄屏 / 视口内连一行都装不下：退而取「当前页顶部之后的第一行」，保证不后退
+      let a = 0, b = n;
+      while (a < b) {
+        const m = (a + b) >> 1;
+        if (tops[m] <= top + EPS) a = m + 1; else b = m;
+      }
+      if (a <= start) return null;
+      start = a;
+      if (start >= n) return null;
+    }
+    const y = tops[start];
+    let k = lastFitting(start, y + maxH);
+    if (k < start) k = start;
+    const h = Math.min(maxH, Math.max(lh, bottomOf(k) - y));
+    return { y, h };
+  }
+  // 向上：当前页首行 = 第一个 bottom > top 的行（顶部露出半截时也是它）
+  let a = 0, b = n;
+  while (a < b) {
+    const m = (a + b) >> 1;
+    if (bottomOf(m) <= top + EPS) a = m + 1; else b = m;
+  }
+  const p = a - 1; // 新页最后一行（当前页首行的上一行）
+  if (p < 0) return null;
+  let h = p;
+  while (h > 0 && bottomOf(p) - tops[h - 1] <= maxH + EPS) h--;
+  if (h === 0 && tops[0] > 0 && bottomOf(p) <= maxH + EPS) {
+    // 翻回第一页：页顶回到内容 0，把章头/顶部留白一并带出来（否则首行以上的章名被跳过）
+    return { y: 0, h: bottomOf(p) };
+  }
+  const y = tops[h];
+  return { y, h: Math.min(maxH, Math.max(lh, bottomOf(p) - y)) };
+}
+
+/** 实测当前章正文每一行顶部 y（内容坐标）并缓存。段落内行距 = #readArt 的 line-height；
+ *  章末按钮区 .ch-end、加载/重试占位不是正文行，不参与对齐。 */
+function pageLayout() {
+  const el = els.scroll, art = els.art;
+  if (!el || !art) return null;
+  const lh = parseFloat(getComputedStyle(art).lineHeight);
+  if (!(lh > 0)) return null;
+  const key = [state.book ? state.book.id : '', state.cur, el.clientWidth, lh, fontKey(), art.scrollHeight].join('|');
+  // 未收窄的可视高度实时算（clientHeight 已被我们收窄时加回 pageCut），地址栏伸缩也准确
+  const maxH = el.clientHeight + pageCut;
+  if (pageCache && pageCache.key === key) {
+    return { lh: pageCache.lh, tops: pageCache.tops, maxH, baseBottom: pageBaseBottom || 0 };
+  }
+  // 重建前先撤销收窄，确保量到的是未收窄布局
+  if (pageCut || el.style.bottom) { el.style.bottom = ''; pageCut = 0; }
+  const baseBottom = parseFloat(getComputedStyle(el).bottom);
+  pageBaseBottom = Number.isFinite(baseBottom) ? baseBottom : 0;
+  const maxH0 = el.clientHeight;
+  const artRect = art.getBoundingClientRect();
+  // 坐标基准用「相对 #readArt 的偏移 + art 的布局起点」：换章淡入的 artFade 是
+  // translateY(6px) 动画，getBoundingClientRect 会把整棵子树一起平移，直接拿
+  // r.top - 滚动容器 top 会把动画中期的几像素偏移写进缓存（首屏到底行位置全错位）。
+  // artRect 与 r 受同一 transform，差值把它抵消；art.offsetTop 是布局值不受 transform 影响。
+  const artTop = art.offsetTop || 0;
+  const tops = [];
+  let realLh = 0; // 实测行距（见下）
+  const ps = art.querySelectorAll('p');
+  for (let n = 0; n < ps.length; n++) {
+    const p = ps[n];
+    if (p.classList.contains('ch-retry') || p.classList.contains('ch-loading')) continue;
+    if (p.closest && p.closest('.ch-end')) continue;
+    const r = p.getBoundingClientRect();
+    if (r.height <= 0) continue;
+    const top = artTop + (r.top - artRect.top);
+    const lines = Math.max(1, Math.round(r.height / lh));
+    // 行距必须用该段实测高度反推（r.height / 行数），不能直接拿 computed lineHeight：
+    // 浏览器按 1/64px 排版，18px × 1.95 的 computed 是 35.1px 而真实行距是 35.09375px —
+    // 单段上千行时按 35.1 递推会累积出近 10px 错位，页底又被裁出半截行。
+    const step = r.height / lines;
+    if (!realLh) realLh = step;
+    for (let k = 0; k < lines; k++) tops.push(top + k * step);
+  }
+  tops.sort((a, b) => a - b);
+  const lhReal = realLh || lh;
+  pageCache = { key, lh: lhReal, tops };
+  return { lh: lhReal, tops, maxH: maxH0, baseBottom: pageBaseBottom };
+}
+
+/** 应用新页：把视口高度收窄到 h 像素整行（多出的零头变成同背景的底部留白），
+ *  并把新页首行顶对齐视口顶。h 向下取整：宁可裁掉行底不到 1px 的空白，
+ *  也不能多露 1px 让下一行冒头。 */
+function applyPage(el, y, h, lay) {
+  const hh = Math.max(1, Math.min(lay.maxH, Math.floor(h)));
+  const cut = lay.maxH - hh;
+  pageCut = cut;
+  el.style.bottom = (lay.baseBottom + cut) + 'px';
+  el.scrollTop = Math.max(0, y);
+}
+
+/** 章首（scrollTop=0）底部若会裁到半行，把视口底对齐到最后一个完整行。
+ *  只在确实有正文行超出视口时收窄；短章（正文全装得下）不动，避免凭空造出滚动量。 */
+function fitChapterTop() {
+  const el = els.scroll;
+  if (!state.book || state.renderPending || !el) return;
+  if (el.scrollTop > 1) return;
+  const lay = pageLayout();
+  if (!lay || !lay.tops.length) return;
+  const lastBottom = lay.tops[lay.tops.length - 1] + lay.lh;
+  if (lastBottom <= lay.maxH + 0.5) return; // 正文全装得下
+  let k = -1;
+  for (let i = 0; i < lay.tops.length; i++) {
+    if (lay.tops[i] + lay.lh <= lay.maxH + 0.5) k = i;
+    else break;
+  }
+  if (k < 0) return;
+  const h = lay.tops[k] + lay.lh;
+  if (h >= lay.maxH - 1) return;
+  applyPage(el, 0, h, lay);
+}
+
 function page(dir) {
   const el = els.scroll;
-  el.scrollTop += dir * el.clientHeight * 0.9;
+  if (!el || !state.book || state.renderPending) return;
+  const lay = pageLayout();
+  if (!lay || !lay.tops.length) return;
+  const win = pageWindow(lay.tops, lay.lh, el.scrollTop, el.clientHeight, lay.maxH, dir);
+  if (!win) {
+    const firstTop = lay.tops[0];
+    const lastBottom = lay.tops[lay.tops.length - 1] + lay.lh;
+    if (dir > 0) {
+      // 最后一行已经完整在视口内 → 直接进下一章（末章由 goto 给提示），
+      // 不再滚到底 —— 那一滚会把顶部行顶对齐破坏掉，冒出半截行。
+      if (lastBottom <= el.scrollTop + el.clientHeight + 2) { goto(state.cur + 1); return; }
+      el.style.bottom = '';
+      pageCut = 0;
+      el.scrollTop = el.scrollHeight;
+    } else if (el.scrollTop <= firstTop + 2) {
+      goto(state.cur - 1, 1); // 已在章首再往回翻 → 上一章末屏
+    }
+    return;
+  }
+  if (dir > 0) {
+    // 最后一页（本页已盖住最后一行）：剩下的内容往往不足一屏 —— 直接按整行高收窄会把
+    // 视口缩成只剩几行、下方一大片空白。改为「从最后一行向上回填到满屏」：页首取
+    // 不超过 scrollHeight - maxH 的最大行顶（顶部仍是整行、不触发 scrollTop 钳制），
+    // 章末按钮完整露出，页高保持满屏 —— 上一页内容可能有重叠（电子书末页的常规做法）。
+    const last = lay.tops.length - 1;
+    const lastBottom = lay.tops[last] + lay.lh;
+    if (win.y + win.h >= lastBottom - 1 && el.scrollHeight > lay.maxH + 2) {
+      const floorY = el.scrollHeight - lay.maxH;
+      let a = 0, b = last, pick = 0;
+      while (a <= b) {
+        const m = (a + b) >> 1;
+        if (lay.tops[m] <= floorY + 0.01) { pick = m; a = m + 1; } else b = m - 1;
+      }
+      applyPage(el, lay.tops[pick], lay.maxH, lay);
+      return;
+    }
+  }
+  applyPage(el, win.y, win.h, lay);
 }
 
 /** 键盘 T 在移动端开/关目录抽屉 */

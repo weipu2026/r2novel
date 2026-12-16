@@ -147,8 +147,12 @@ test('末页/章首越界交给章节跳转；收窄留白点击由 #view-read �
   );
   assert.match(
     js,
-    /els\.root\.addEventListener\('click', \(e\) => \{\s*if \(e\.target === els\.root\) onTapPage\(e\);/,
-    '收窄后底部留白（target=#view-read）必须转发给翻页处理器，否则最后几行时下半屏点不动'
+    /if \(e\.target === els\.root\) onTapPage\(e\);\s*else closeMore\(\);/,
+    '收窄后底部留白（target=#view-read）必须在主点击委托里走 onTapPage，否则最后几行时下半屏点不动'
+  );
+  assert.ok(
+    !/els\.root\.addEventListener\('click'/.test(js),
+    '不得另挂 root click 转发：主委托先 closeMore，转发时 hadLayer 已为 false → 关菜单会顺带翻页'
   );
   assert.match(js, /const floorY = el\.scrollHeight - lay\.maxH;/, '末页不足一屏时应从末行向上回填满屏');
   assert.match(js, /pageWindow\(lay\.tops, lay\.lh, el\.scrollTop, el\.clientHeight, lay\.maxH, dir\)/);

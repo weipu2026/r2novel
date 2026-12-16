@@ -44,7 +44,49 @@ if ('serviceWorker' in navigator) {
   const sec = location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1';
   if (sec) {
     window.addEventListener('load', () => {
-      navigator.serviceWorker.register('/sw.js').catch(() => {});
+      // 新版本接管后不自动刷新（可能正在阅读/填表，刷新会丢状态），弹出底部提示条让用户自己决定。
+      // 判据区别「首次安装」与「更新」：首次安装时 controller 从 null 变为新 SW，不该提示。
+      const hadController = !!navigator.serviceWorker.controller;
+      let prompted = false;
+      const promptUpdate = () => {
+        if (prompted) return;
+        prompted = true;
+        showSwUpdate();
+      };
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (hadController) promptUpdate();
+      });
+      navigator.serviceWorker
+        .register('/sw.js')
+        .then((reg) => {
+          if (reg.waiting && hadController) promptUpdate();
+          reg.addEventListener('updatefound', () => {
+            const nw = reg.installing;
+            if (!nw) return;
+            nw.addEventListener('statechange', () => {
+              if (nw.state === 'installed' && navigator.serviceWorker.controller) promptUpdate();
+            });
+          });
+        })
+        .catch(() => {});
     });
   }
+}
+
+function showSwUpdate() {
+  const box = document.getElementById('swUpdate');
+  if (!box) return;
+  box.classList.remove('hidden');
+  const reload = document.getElementById('swUpdateReload');
+  if (reload) {
+    reload.addEventListener(
+      'click',
+      () => {
+        location.reload();
+      },
+      { once: true }
+    );
+  }
+  const close = document.getElementById('swUpdateClose');
+  if (close) close.addEventListener('click', () => box.classList.add('hidden'), { once: true });
 }

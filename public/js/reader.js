@@ -55,7 +55,8 @@ function defaultPref() {
   // 点击正文只负责收起浮层 —— 每个人翻页习惯不同，开关留在阅读设置里。
   // keepAwake：阅读时保持屏幕常亮（Screen Wake Lock，默认开；关闭后照常读，只是会按系统时间熄屏）。
   // width：桌面版心宽度 narrow / normal / wide。
-  return { fs: 18, lh: 1.95, theme: 'paper', ff: 'serif', tapPage: true, keepAwake: true, width: 'normal' };
+  // zen：沉浸阅读（隐藏上下工具栏，手机端 Aa 面板可选；右下角保留退出按钮）。
+  return { fs: 18, lh: 1.95, theme: 'paper', ff: 'serif', tapPage: true, keepAwake: true, width: 'normal', zen: false };
 }
 
 /* ---------- DOM ---------- */
@@ -132,10 +133,13 @@ export function bindReader(root, navCb, openedCb = null) {
     ppFsPlus: root.querySelector('#ppFsPlus'),
     ppTap: root.querySelector('#ppTap'),
     ppAwake: root.querySelector('#ppAwake'),
+    ppZen: root.querySelector('#ppZen'),
     ppLhRange: root.querySelector('#ppLhRange'),
     ppFonts: root.querySelector('#ppFonts'),
     ppWidths: root.querySelector('#ppWidths'),
     ppThemes: root.querySelector('#ppThemes'),
+    help: root.querySelector('#readHelp'),
+    ver: root.querySelector('#readVer'),
   };
   onNav = navCb;
   onOpened = typeof openedCb === 'function' ? openedCb : null;
@@ -156,10 +160,18 @@ export function bindReader(root, navCb, openedCb = null) {
       setWidth(rw.dataset.rw);
       return;
     }
+    // 快捷键说明开着时，点浮层外任意处先收起它（按钮本身的动作照常执行）
+    if (els.help && !els.help.classList.contains('hidden') && !(e.target.closest && e.target.closest('#readHelp'))) {
+      closeHelp();
+    }
     const btn = e.target.closest('[data-act]');
     if (!btn) {
-      // 点正文/工具栏空白处：把「更多」也收起（设置面板与目录另有处理）
-      closeMore();
+      // 整行分页把 #readScroll 底部临时收窄后，露出的那一截是 #view-read 自身底色
+      // （target === root）。这里统一交给 onTapPage：它先按「浮层还开着」判定只关浮层、
+      // 不翻页 —— 不能再另挂一个 root 监听去转发（主委托先把 more 关了，转发时 hadLayer
+      // 已变 false，关菜单会顺带翻一页）。
+      if (e.target === els.root) onTapPage(e);
+      else closeMore(); // 点正文/工具栏空白处：把「更多」也收起（设置面板与目录另有处理）
       return;
     }
     const act = btn.dataset.act;
@@ -182,6 +194,9 @@ export function bindReader(root, navCb, openedCb = null) {
     else if (act === 'pref') togglePref();
     else if (act === 'prefClose') closePref();
     else if (act === 'more') toggleMore();
+    else if (act === 'help') { closeMore(); toggleHelp(); }
+    else if (act === 'helpClose') closeHelp();
+    else if (act === 'zenExit') setZen(false);
     else if (act === 'download') { closeMore(); downloadCurrent(); }
     else if (act === 'offlineDelete') { closeMore(); deleteOffline(); }
     else if (act === 'export') { closeMore(); exportCurrentText(); }
@@ -227,6 +242,7 @@ export function bindReader(root, navCb, openedCb = null) {
   if (els.ppTap) els.ppTap.addEventListener('change', () => setTapPage(els.ppTap.checked));
   // 保持亮屏开关：切换即申请/释放 Wake Lock，并落盘。
   if (els.ppAwake) els.ppAwake.addEventListener('change', () => setKeepAwake(els.ppAwake.checked));
+  if (els.ppZen) els.ppZen.addEventListener('change', () => setZen(els.ppZen.checked));
   if (els.ppLhRange) {
     bindRangeAnchor(els.ppLhRange);
     els.ppLhRange.addEventListener('input', () => setLineHeight(els.ppLhRange.value));
@@ -244,9 +260,11 @@ export function bindReader(root, navCb, openedCb = null) {
     const hadLayer =
       (els.more && !els.more.classList.contains('hidden')) ||
       (els.prefPanel && !els.prefPanel.classList.contains('hidden')) ||
-      (els.drawer && !els.drawer.classList.contains('hidden'));
+      (els.drawer && !els.drawer.classList.contains('hidden')) ||
+      (els.help && !els.help.classList.contains('hidden'));
     closeMore();
     if (els.prefPanel && !els.prefPanel.classList.contains('hidden')) closePref();
+    if (els.help && !els.help.classList.contains('hidden')) closeHelp();
     if (hadLayer) return;
     // 设置里关掉「触屏轻点翻页」：回到纯上下滑动。点击正文仍然只负责收起浮层（上面已做），
     // 不再翻屏、也不接管双击缩放（touch-action 只在 .tap-page 上关）。
@@ -271,12 +289,8 @@ export function bindReader(root, navCb, openedCb = null) {
     page(back ? -1 : 1);
   };
   els.scroll.addEventListener('click', onTapPage);
-  // 整行分页会临时收窄 #readScroll 的底部（最多一行高、章末只剩几行时更多），
-  // 收窄后露出的那一截是 #view-read 自身的底色，点在上面 target 不是 #readScroll：
-  // 补一条只认「点空白处（target === root）」的转发，否则底部留白点不动、像卡死。
-  els.root.addEventListener('click', (e) => {
-    if (e.target === els.root) onTapPage(e);
-  });
+  // 收窄后底部留白（target === #view-read）的转发在 bindReader 开头的主点击委托里
+  // 统一走 onTapPage（与正文点击同一条路径、同一份 hadLayer 判定）。
   els.scroll.addEventListener('scroll', onScroll);
   // visibilitychange 两个方向都要管（转后台落盘、转前台与服务端对账），故与 pagehide 分开绑：
   // pagehide 只有「离开」一个含义，继续用 onHidden。
@@ -332,6 +346,7 @@ export function closeReader() {
   closePref();
   closeToc();
   closeMore();
+  closeHelp();
   tocQuery = '';
   typographyAnchor = null;
   if (els.tocSearch) els.tocSearch.value = '';
@@ -523,7 +538,9 @@ async function renderChapter(idx, restoreRatio) {
   const docFrag = renderParas(text, els.art, makeChHead(idx));
   docFrag.appendChild(makeChEnd(idx));
   els.art.replaceChildren(docFrag);
-  resetPageLayout(); // 新正文布局：清掉上一章的行缓存与高度收窄
+  // 这里不再重复 resetPageLayout：进入本章时（fetch 前）已清过缓存与收窄，renderPending 期间
+  // page()/fitChapterTop 都被拦住，不可能有人再施加收窄；行缓存 key 又含 art.scrollHeight，
+  // 新正文天然未命中旧缓存。
   state.renderPending = false;
   // 翻章淡入：消除内容瞬间替换的生硬感（重排触发重播动画；系统减动效时 CSS 侧自动关闭）
   els.art.classList.remove('fade-in');
@@ -542,7 +559,10 @@ async function renderChapter(idx, restoreRatio) {
       const el = els.scroll;
       el.scrollTop = restoreRatio * (el.scrollHeight - el.clientHeight) || 0;
       state.renderRestoring = false;
-      paintProgress(idx, restoreRatio);
+      // 按比例落到的位置未必在行边界：吸附到整行并收窄底部，首屏上下不挂半截行。
+      snapViewportToLines();
+      const r = curRatio();
+      paintProgress(idx, r === null ? restoreRatio : r);
       saveProgress();
     });
   } else {
@@ -945,6 +965,7 @@ function scrollSideCur() {
 function openToc() {
   closePref();
   closeMore();
+  closeHelp();
   tocQuery = '';
   if (els.tocSearch) els.tocSearch.value = '';
   renderDrawerToc();
@@ -979,7 +1000,9 @@ function expandSide() {
 
 /* ---------- 字号 / 行距 / 字体 / 背景 ---------- */
 let appliedTheme = null; // 主题未变时跳过重建偏好面板
+let appliedTypoKey = ''; // 上次生效的排版签名（字号|行距|字体|版心）：只有它变了才复位整行分页
 let typographyAnchor = null; // 滑杆拖动期间锁定的章内比例（见 bindRangeAnchor）
+let typographyChanged = false; // 本次拖动/聚焦期间是否真的改过排版（决定松手后是否要吸附整行）
 
 /** 浏览器/PWA 顶栏颜色跟随阅读主题；离开阅读页时由 closeReader 恢复站点默认。 */
 function setThemeColor(color) {
@@ -1041,13 +1064,13 @@ function renderWidthChoices() {
   for (const w of WIDTH_OPTIONS) {
     const b = document.createElement('button');
     b.type = 'button';
-    b.className = 'pp-font' + (widthKey() === w.key ? ' on' : '');
+    b.className = 'pp-font';
     b.dataset.rw = w.key;
     b.textContent = w.name;
     b.title = `版心宽度：${w.name}`;
-    b.setAttribute('aria-pressed', widthKey() === w.key ? 'true' : 'false');
     els.ppWidths.appendChild(b);
   }
+  syncWidthChoices(); // 选中态/aria-pressed 只由 syncWidthChoices 一处写（与 applyPref 同一来源）
 }
 
 function applyPref() {
@@ -1090,11 +1113,21 @@ function applyPref() {
   if (els.ppTap) els.ppTap.checked = tapPage;
   els.scroll.classList.toggle('tap-page', tapPage);
   if (els.ppAwake) els.ppAwake.checked = state.pref.keepAwake !== false;
+  const zen = state.pref.zen === true;
+  if (els.ppZen) els.ppZen.checked = zen;
+  root.classList.toggle('read-zen', zen);
   if (appliedTheme !== state.pref.theme) {
     appliedTheme = state.pref.theme;
     renderPrefPanel();
   }
-  resetPageLayout(); // 字号 / 行距 / 字体都可能改排版：行缓存与高度收窄一律复位
+  // 只有真正改排版的设置（字号 / 行距 / 字体 / 版心）才复位整行分页。切主题、开关触屏翻页 /
+  // 保持亮屏都不改布局：无条件复位会把当前页的底部收窄清掉，页底重新露出半截行，要等下次
+  // 翻页才对齐。首帧 / 换书由 openBook→renderChapter 的 resetPageLayout 兜底。
+  const typoKey = state.pref.fs + '|' + state.pref.lh + '|' + fontKey() + '|' + wk;
+  if (typoKey !== appliedTypoKey) {
+    appliedTypoKey = typoKey;
+    resetPageLayout();
+  }
 }
 
 const FS_MIN = 10, FS_MAX = 30, LH_MIN = 1.5, LH_MAX = 2.6;
@@ -1109,7 +1142,11 @@ function restoreReadingAnchor(ratio) {
     const el = els.scroll;
     const max = el.scrollHeight - el.clientHeight;
     if (max > 0) el.scrollTop = Math.min(1, Math.max(0, ratio)) * max;
-    paintProgress(idx, ratio);
+    // 滑杆拖动中每帧量全文行位置太贵：拖动中先只恢复比例，松手后 bindRangeAnchor.end 统一吸附；
+    // 键盘 +/-、切版心、切字体这类单次重排（anchor 为 null）则当帧吸附到整行边界。
+    if (typographyAnchor === null) snapViewportToLines();
+    const r = curRatio();
+    paintProgress(idx, r === null ? ratio : r);
   });
 }
 
@@ -1118,14 +1155,23 @@ function applyTypography(mutator) {
   mutator();
   savePref();
   applyPref();
+  if (typographyAnchor !== null) typographyChanged = true; // 拖动中先不吸附，松手后由 bindRangeAnchor.end 补
   restoreReadingAnchor(anchor);
 }
 
 /** 滑杆按住期间锁定同一锚点：每个 input 都重取 curRatio 会在上一帧尚未恢复时逐帧漂移。 */
 function bindRangeAnchor(el) {
   if (!el) return;
-  const begin = () => { typographyAnchor = curRatio(); };
-  const end = () => { typographyAnchor = null; };
+  const begin = () => { typographyAnchor = curRatio(); typographyChanged = false; };
+  const end = () => {
+    const dirty = typographyChanged;
+    typographyAnchor = null;
+    typographyChanged = false;
+    // 拖动期间 restoreReadingAnchor 跳过了整行吸附；真的改过排版才在松手后补一次，
+    // 只点了一下滑杆（没改值）不应把自由滚动的位置莫名吸到行边界。
+    if (!dirty) return;
+    requestAnimationFrame(() => { if (state.book && !state.renderPending) snapViewportToLines(); });
+  };
   el.addEventListener('pointerdown', begin);
   el.addEventListener('focus', begin);
   el.addEventListener('pointerup', end);
@@ -1161,6 +1207,20 @@ function setKeepAwake(on) {
   wakeRetryAt = 0; // 用户主动改开关：清掉失败冷却，立即按新偏好生效
   if (els.ppAwake) els.ppAwake.checked = state.pref.keepAwake;
   syncWakeLock();
+}
+
+/** 沉浸阅读（隐藏上下工具栏）。会改变可视高度 → 按章内比例锚定并重新吸附整行分页。 */
+function setZen(on) {
+  const next = !!on;
+  if ((state.pref.zen === true) === next) return;
+  const anchor = curRatio();
+  state.pref.zen = next;
+  savePref();
+  applyPref();
+  resetPageLayout();
+  restoreReadingAnchor(anchor);
+  if (next) closePref(); // 打开即收起设置，立刻看到沉浸效果；退出靠右下角按钮
+  showTip(next ? '已隐藏上下工具栏，右下角可退出' : '已恢复上下工具栏', 1600);
 }
 
 function setTheme(key) {
@@ -1215,6 +1275,7 @@ function togglePref() {
   if (!panel) return;
   if (panel.classList.contains('hidden')) {
     closeMore();
+    closeHelp();
     renderPrefPanel();
     panel.classList.remove('hidden');
   } else {
@@ -1233,6 +1294,8 @@ function toggleMore() {
   if (els.more.classList.contains('hidden')) {
     closePref();
     closeToc();
+    closeHelp();
+    if (els.ver) els.ver.textContent = buildVerLabel();
     els.more.classList.remove('hidden');
     if (els.moreBtn) els.moreBtn.setAttribute('aria-expanded', 'true');
   } else {
@@ -1245,11 +1308,44 @@ function closeMore() {
   if (els.moreBtn) els.moreBtn.setAttribute('aria-expanded', 'false');
 }
 
+/* ---------- 键盘快捷键说明浮层 ---------- */
+function toggleHelp() {
+  if (!els.help) return;
+  if (els.help.classList.contains('hidden')) {
+    closePref();
+    closeMore();
+    closeToc();
+    els.help.classList.remove('hidden');
+  } else {
+    closeHelp();
+  }
+}
+
+function closeHelp() {
+  if (els.help) els.help.classList.add('hidden');
+}
+
+/** 「更多」菜单里的构建版本：meta[name="app-version"] 由 CI 部署时写成时间戳
+ *  （仓库内是 dev），格式化成 YYYY-MM-DD HH:mm，用于判断当前页是否旧版。 */
+function buildVerLabel() {
+  const meta = typeof document !== 'undefined' && document.querySelector('meta[name="app-version"]');
+  const raw = meta && meta.content ? meta.content.trim() : '';
+  if (/^\d{10,}$/.test(raw)) {
+    const d = new Date(Number(raw) * 1000);
+    const p = (n) => String(n).padStart(2, '0');
+    return `版本 ${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  }
+  return raw && raw !== 'dev' ? `版本 ${raw}` : '版本 开发预览';
+}
+
 /** 系统返回键的第一层消费：关掉当前浮层，返回 true 表示这次返回不该退出阅读器。 */
 export function closeTopLayer() {
+  if (els.help && !els.help.classList.contains('hidden')) { closeHelp(); return true; }
   if (els.more && !els.more.classList.contains('hidden')) { closeMore(); return true; }
   if (els.prefPanel && !els.prefPanel.classList.contains('hidden')) { closePref(); return true; }
   if (els.drawer && !els.drawer.classList.contains('hidden')) { closeToc(); return true; }
+  // 沉浸阅读下系统返回先退出沉浸（恢复工具栏），再按一次才离开阅读页
+  if (els.root && els.root.classList.contains('read-zen')) { setZen(false); return true; }
   return false;
 }
 
@@ -1327,8 +1423,11 @@ export function resetPref() {
 function curRatio() {
   const el = els.scroll;
   const sh = el.scrollHeight;
-  const ch = el.clientHeight;
-  if (sh === 0 && ch === 0) return null; // 已隐藏：比例不可测
+  const rawH = el.clientHeight;
+  if (sh === 0 && rawH === 0) return null; // 已隐藏：比例不可测
+  // 整行分页会把 #readScroll 临时收窄 pageCut 像素（底部留白是排版手段，不是视口变短）：
+  // 按未收窄的可视高算比例，否则末页 scrollTop 即使已到内容底，比例也到不了 100%，略偏小。
+  const ch = rawH + (rawH > 0 ? pageCut : 0);
   // 正文未渲染/渲染中/正在恢复滚动：art 里的加载占位、重试提示、刚替换但尚未恢复
   // scrollTop 的正文都不代表真实阅读位置。尤其占位只有一行时 max<=0 会误判成「读完」写 100%。
   if (state.renderPending || state.renderRestoring) return null;
@@ -1729,6 +1828,8 @@ function onKey(e) {
     closePref();
     closeToc();
     closeMore();
+    closeHelp();
+    if (els.root.classList.contains('read-zen')) setZen(false);
     e.preventDefault();
     return;
   }
@@ -1737,13 +1838,17 @@ function onKey(e) {
   const inBtn = !!(t && t.closest && t.closest('button, a'));
   const overlay = !els.drawer.classList.contains('hidden')
     || !els.prefPanel.classList.contains('hidden')
-    || (els.more && !els.more.classList.contains('hidden'));
+    || (els.more && !els.more.classList.contains('hidden'))
+    || (els.help && !els.help.classList.contains('hidden'));
 
   if (overlay) {
-    // 设置面板开着时按 M 再收起（与按钮/点击同一开关语义）；其余浮层与按键不劫持
+    // 设置面板开着时按 M 再收起（与按钮/点击同一开关语义）；快捷键说明按 ? 收起；其余浮层与按键不劫持
     if ((e.key === 'm' || e.key === 'M') && !els.prefPanel.classList.contains('hidden')) {
       e.preventDefault();
       togglePref();
+    } else if (e.key === '?' && els.help && !els.help.classList.contains('hidden')) {
+      e.preventDefault();
+      closeHelp();
     }
     return;
   }
@@ -1769,8 +1874,30 @@ function onKey(e) {
       }
       break;
     }
-    case 'ArrowRight': if (!inBtn) goto(state.cur + 1); break;
-    case 'ArrowLeft': if (!inBtn) goto(state.cur - 1); break;
+    case 'ArrowRight': {
+      if (inBtn) break;
+      e.preventDefault();
+      if (e.shiftKey) goto(state.cur + 1);
+      else page(1);
+      break;
+    }
+    case 'ArrowLeft': {
+      if (inBtn) break;
+      e.preventDefault();
+      if (e.shiftKey) goto(state.cur - 1);
+      else page(-1);
+      break;
+    }
+    case ']':
+      if (!inBtn) { e.preventDefault(); goto(state.cur + 1); }
+      break;
+    case '[':
+      if (!inBtn) { e.preventDefault(); goto(state.cur - 1); }
+      break;
+    case '?':
+      e.preventDefault();
+      toggleHelp();
+      break;
     case '+':
     case '=': {
       e.preventDefault();
@@ -1974,6 +2101,35 @@ function fitChapterTop() {
   applyPage(el, 0, h, lay);
 }
 
+/** 把当前视口吸附到整行边界：scrollTop 回退到不超过它的最近行顶，底部按整行收窄。
+ *  恢复进度（restoreRatio）与改字号/行距/版心后按比例锚定落到的位置未必是行边界 ——
+ *  不吸附的话首屏顶部/底部挂半截行，要等用户第一次翻页才对齐。章首（scrollTop≈0）
+ *  复用 fitChapterTop（带回章头并收窄到底部整行）。滑杆拖动期间逐帧调用会反复实测全文
+ *  行位置，故调用方在拖动中跳过、松手后再吸附一次（见 bindRangeAnchor）。 */
+function snapViewportToLines() {
+  const el = els.scroll;
+  if (!el || !state.book || state.renderPending) return;
+  const lay = pageLayout();
+  if (!lay || !lay.tops.length) return;
+  if (el.scrollTop <= 1) { fitChapterTop(); return; }
+  const EPS = 1.5; // 与 pageWindow 同源的亚像素容差
+  // 当前页首行 = 顶部不超过 scrollTop 的最大行顶
+  let a = 0, b = lay.tops.length - 1, pick = 0;
+  while (a <= b) {
+    const m = (a + b) >> 1;
+    if (lay.tops[m] <= el.scrollTop + EPS) { pick = m; a = m + 1; } else b = m - 1;
+  }
+  const y = lay.tops[pick];
+  // 本页能完整放下的最后一行
+  let c = pick, d = lay.tops.length - 1, k = pick;
+  while (c <= d) {
+    const m = (c + d) >> 1;
+    if (lay.tops[m] + lay.lh <= y + lay.maxH + EPS) { k = m; c = m + 1; } else d = m - 1;
+  }
+  const h = Math.min(lay.maxH, Math.max(lay.lh, lay.tops[k] + lay.lh - y));
+  applyPage(el, y, h, lay);
+}
+
 function page(dir) {
   const el = els.scroll;
   if (!el || !state.book || state.renderPending) return;
@@ -1987,6 +2143,8 @@ function page(dir) {
       // 最后一行已经完整在视口内 → 直接进下一章（末章由 goto 给提示），
       // 不再滚到底 —— 那一滚会把顶部行顶对齐破坏掉，冒出半截行。
       if (lastBottom <= el.scrollTop + el.clientHeight + 2) { goto(state.cur + 1); return; }
+      // 兜底：只有可视高度比一行还矮（maxH < lh，applyPage 把高度钳到 maxH）时，
+      // 「末行已完整可见」判据不成立才会走到这里 —— 退化视口下滚到底总比点了没反应强。
       el.style.bottom = '';
       pageCut = 0;
       el.scrollTop = el.scrollHeight;

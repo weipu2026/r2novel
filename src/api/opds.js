@@ -154,10 +154,12 @@ async function* exportParts(meta, store) {
   yield enc.encode('\n');
 }
 
-/** /export 与 /cover 共用的在架判定，口径与 apiBookMeta 一致：
- *  indexHasRoot 只读 root.map（1 次读）；root 滞后/损坏时不能把 ready 书判死 ——
- *  回收站条目是强证据，否则全量读索引确认；索引不完整（读不出）按「在架」保守放行
- *  （真值仍受鉴权保护）。
+/** /export 与 /cover 共用的在架判定：indexHasRoot 只读 root.map（1 次读）；root 滞后/损坏时
+ *  不能把 ready 书判死 —— 回收站条目是强证据，否则全量读索引确认；索引不完整（读不出）
+ *  按「在架」保守放行（真值仍受鉴权保护）。
+ *  ⚠️ 与 apiBookMeta 的差别：apiBookMeta 面向阅读器/上传探针，索引不完整时回 503 让客户端
+ *  当「未知」处理；这里只有放行/404 两态，且响应仍受鉴权 + meta.ready + 回收站守卫，放行
+ *  不泄露未上架内容，故不完整时返回 true 而不是像 apiBookMeta 那样报错。
  *  ⚠️ 不能退回 indexHas：它只在 root 缺失/损坏时回落 openIndex，root 有效但 map 漏项时
  *  直接返回 false，会把在架书误判 404。 */
 async function onShelfSafe(store, id) {

@@ -4,6 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#20242c">
+<!-- 构建版本：仓库里是占位 dev，CI 部署时替换为时间戳（同 sw.js 的 CACHE 版本），
+     reader.js 的「更多」菜单据此显示构建时间，方便判断当前页是否旧版。 -->
+<meta name="app-version" content="dev">
 <!-- R150 P3-25：iOS「添加到主屏」不认 manifest 的 display，要这两个 meta 才会全屏启动；
      少 apple-mobile-web-app-capable 时加主屏仍是 Safari 套壳（顶上去多一条地址栏）。 -->
 <meta name="mobile-web-app-capable" content="yes">
@@ -226,6 +229,8 @@
     </button>
     <button id="offlineDelete" data-act="offlineDelete" class="hidden" type="button" role="menuitem">删除离线缓存</button>
     <button data-act="export" type="button" role="menuitem">导出 txt</button>
+    <button class="rm-desk" data-act="help" type="button" role="menuitem">键盘快捷键<span class="rm-state">?</span></button>
+    <div id="readVer" class="rm-ver"></div>
   </div>
   <div id="readScroll">
     <article id="readArt"></article>
@@ -270,7 +275,7 @@
     </div>
     <!-- 触屏翻页开关：默认开（轻点正文翻一屏）；关掉恢复上下滑动。
          整行是 label，点文字也能切换，触屏热区 44。 -->
-    <label class="pp-row pp-toggle" for="ppTap">
+    <label class="pp-row pp-toggle pp-row-tap" for="ppTap">
       <span class="pp-k">翻页</span>
       <span class="pp-tap">
         <span class="pp-tap-t">触屏轻点翻页</span>
@@ -298,12 +303,39 @@
       <span class="pp-k">版心</span>
       <div id="ppWidths" class="pp-fonts" role="group" aria-label="正文版心宽度"></div>
     </div>
+    <!-- 沉浸阅读（手机端）：隐藏上下工具栏，正文撑满视口；右下角留退出按钮，不靠轻点正文切换 -->
+    <label class="pp-row pp-toggle pp-row-zen" for="ppZen">
+      <span class="pp-k">沉浸</span>
+      <span class="pp-tap">
+        <span class="pp-tap-t">隐藏上下工具栏</span>
+        <em>右下角按钮可退出</em>
+      </span>
+      <input id="ppZen" type="checkbox">
+      <span class="pp-switch" aria-hidden="true"></span>
+    </label>
     <div class="pp-row">
       <span class="pp-k">背景</span>
       <div id="ppThemes" class="pp-themes"></div>
     </div>
   </div>
   <div id="readTip" class="tip"></div>
+  <button id="zenExit" data-act="zenExit" type="button" aria-label="退出沉浸阅读" title="退出沉浸阅读">退出沉浸</button>
+  <div id="readHelp" class="read-help hidden" role="dialog" aria-modal="true" aria-label="键盘快捷键">
+    <div class="rh-head">
+      <strong>键盘快捷键</strong>
+      <button data-act="helpClose" type="button" aria-label="关闭快捷键说明">✕</button>
+    </div>
+    <dl class="rh-list">
+      <div><dt>空格 / PageDown</dt><dd>下一屏</dd></div>
+      <div><dt>PageUp</dt><dd>上一屏</dd></div>
+      <div><dt>← / →</dt><dd>上一屏 / 下一屏</dd></div>
+      <div><dt>Shift + ← / → 或 [ / ]</dt><dd>上一章 / 下一章</dd></div>
+      <div><dt>Home / End</dt><dd>本章开头 / 结尾</dd></div>
+      <div><dt>+ / −</dt><dd>字号增减</dd></div>
+      <div><dt>M / F / T</dt><dd>阅读设置 / 全屏 / 目录</dd></div>
+      <div><dt>? / Esc</dt><dd>打开快捷键 / 关闭浮层</dd></div>
+    </dl>
+  </div>
   <div id="tocDrawer" class="drawer hidden">
     <div class="drawer-head">
       <strong id="tocTitle"></strong>
@@ -332,6 +364,12 @@
 </div>
 
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
+<!-- 新版本就绪提示：Service Worker 接管新版本后出现，不自动刷新（避免打断阅读/输入） -->
+<div id="swUpdate" class="sw-update hidden" role="status" aria-live="polite">
+  <span>新版本已就绪</span>
+  <button id="swUpdateReload" type="button">立即刷新</button>
+  <button id="swUpdateClose" type="button" aria-label="暂不刷新">✕</button>
+</div>
 
 <script type="module" src="/js/main.js"></script>
 </body>

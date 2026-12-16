@@ -705,6 +705,98 @@ li.pv-add .pv-btn { width: 100%; text-align: center; color: var(--accent); borde
 .read-bar button[data-act="pref"] { font-weight: 700; letter-spacing: .5px; }
 /* 版心三档只在桌面出现：手机屏宽本就小于版心上限，点了没差别 */
 @media (max-width: 899px) { .pp-row-width { display: none; } }
+/* 触屏专用项（轻点翻页开关）：纯鼠标设备隐藏。桌面鼠标点击正文被 onTapPage 显式忽略，
+   留着这行只会让人以为电脑端照搬了手机设置；带触摸屏的笔记本/平板二合一仍有 coarse 指针，照常显示。 */
+.pp-row-tap { display: none; }
+@media (any-pointer: coarse) { .pp-row-tap { display: flex; } }
+/* 沉浸阅读开关只在手机布局出现（桌面有全屏 + 快捷键，不占设置行） */
+.pp-row-zen { display: none; }
+@media (max-width: 899px) { .pp-row-zen { display: flex; } }
+/* 沉浸阅读：隐藏上下工具栏，正文区向上/下各让出工具栏与安全区；右下角保留退出按钮，
+   不用轻点正文切换（与触屏轻点翻页冲突）。 */
+#view-read.read-zen .read-top,
+#view-read.read-zen .read-bar { display: none; }
+#view-read.read-zen #readScroll {
+  top: env(safe-area-inset-top);
+  bottom: env(safe-area-inset-bottom);
+}
+#zenExit {
+  position: fixed; right: 12px; bottom: calc(14px + env(safe-area-inset-bottom));
+  z-index: var(--z-float);
+  display: none;
+  min-height: 36px; padding: 0 12px;
+  border: 0; border-radius: var(--r-pill);
+  background: var(--read-chrome, var(--chrome)); color: var(--read-fg);
+  box-shadow: var(--sh-2), inset 0 0 0 1px rgba(127,127,127,.18);
+  font-size: var(--fz-xs); cursor: pointer; opacity: .72;
+}
+#view-read.read-zen #zenExit { display: block; }
+#zenExit:hover, #zenExit:active { opacity: 1; }
+
+/* 键盘快捷键说明（更多菜单 / ? 键打开）：浮层居中，不再新增一块独立深色 */
+.read-help {
+  position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  z-index: var(--z-float);
+  width: min(92vw, 360px);
+  max-height: calc(100vh - 48px);
+  max-height: calc(100dvh - 48px);
+  overflow-y: auto; overscroll-behavior: contain;
+  background: var(--read-chrome, var(--chrome));
+  -webkit-backdrop-filter: blur(14px) saturate(1.15);
+  backdrop-filter: blur(14px) saturate(1.15);
+  color: var(--read-fg);
+  border-radius: var(--r-lg); padding: 10px 14px 12px;
+  box-shadow: var(--sh-3), inset 0 0 0 1px rgba(127,127,127,.16);
+  animation: helpIn var(--t-base) ease-out;
+}
+@keyframes helpIn {
+  from { transform: translate(-50%, -46%); opacity: 0; }
+  to { transform: translate(-50%, -50%); opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) { .read-help { animation: none; } }
+.rh-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding-bottom: 8px; border-bottom: 1px solid rgba(127,127,127,.2);
+}
+.rh-head strong { font-size: var(--fz-base); }
+.rh-head button {
+  background: none; border: 0; color: inherit; opacity: .6; font-size: var(--fz-base);
+  cursor: pointer; padding: 4px 8px;
+}
+.rh-list { margin: 10px 0 0; display: grid; gap: 8px; }
+.rh-list > div { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.rh-list dt {
+  font-size: var(--fz-sm); font-variant-numeric: tabular-nums;
+  padding: 1px 6px; border-radius: var(--r-sm); background: rgba(127,127,127,.16); white-space: nowrap;
+}
+.rh-list dd { margin: 0; font-size: var(--fz-sm); opacity: .68; text-align: right; }
+
+/* 阅读「更多」菜单里的构建版本行 & 手机隐藏快捷键入口（手机无实体键盘） */
+.read-more .rm-ver {
+  margin: 4px 4px 2px; padding: 6px 8px 2px;
+  border-top: 1px solid rgba(127,127,127,.16);
+  color: rgba(127,127,127,.85); font-size: var(--fz-2xs);
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 899px) { .read-more .rm-desk { display: none; } }
+
+/* 新版本就绪提示条（main.js 监听 SW 更新触发） */
+.sw-update {
+  position: fixed; left: 50%; top: calc(72px + env(safe-area-inset-top));
+  transform: translateX(-50%); z-index: var(--z-toast);
+  display: flex; align-items: center; gap: 10px;
+  max-width: calc(100vw - 24px); padding: 8px 10px 8px 14px;
+  background: rgba(20,22,26,.94); color: #eee;
+  border-radius: var(--r-pill); box-shadow: var(--sh-3);
+  font-size: var(--fz-sm); white-space: nowrap;
+}
+.sw-update button { border: 0; background: none; color: inherit; cursor: pointer; font: inherit; }
+#swUpdateReload {
+  padding: 6px 12px; border-radius: var(--r-pill);
+  background: var(--accent); color: var(--accent-ink); font-weight: 600;
+}
+#swUpdateClose { padding: 6px 8px; opacity: .65; font-size: var(--fz-xs); }
+#swUpdateClose:hover { opacity: 1; }
 /* 全屏阅读（F 键）：底色跟随阅读主题，顶栏/底栏仍是 fixed 相对视口，布局不变 */
 #view-read:fullscreen { background: var(--read-bg, var(--bg)); }
 

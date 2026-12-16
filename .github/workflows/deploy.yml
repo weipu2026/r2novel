@@ -118,6 +118,15 @@ jobs:
             grep -n "const CACHE" public/sw.js || true
             exit 1
           fi
+          # 页面构建版本：与 SW 同一次时间戳写进 <meta name="app-version">，阅读器「更多」菜单展示。
+          # verify-deploy 比对 index.html 时会先归一化这一行（两边内容不同属预期）。
+          NEW_VER="${NEW_CACHE#r2novel-shell-}"
+          sed -i -E "s|<meta name=\"app-version\" content=\"[^\"]*\">|<meta name=\"app-version\" content=\"${NEW_VER}\">|" public/index.html
+          if ! grep -qF "<meta name=\"app-version\" content=\"${NEW_VER}\">" public/index.html; then
+            echo "::error::public/index.html 的 app-version 替换失败（meta 格式已变？）"
+            grep -n "app-version" public/index.html || true
+            exit 1
+          fi
           # ⚠️ 部署前 fail-fast（2026-10-06 审计 P1）：密钥同步在**部署之后**（下方步骤），
           # 若 ADMIN_PASSWORD secret 未配置，登录会恒 401 → 冒烟三次全败，但此时**新代码已经
           # 上线**且 Worker 带着旧/空口令（router.js 对空口令直接 401）→ 站点直接不可用。

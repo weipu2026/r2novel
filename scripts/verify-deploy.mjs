@@ -47,10 +47,15 @@ files.push({ rel: '/', abs: path.join(PUBLIC, 'index.html') });
 
 const bust = Date.now();
 const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex').slice(0, 16);
-const norm = (buf, rel) =>
-  /\.(js|css|html?|webmanifest|json|txt|svg)$/.test(rel)
-    ? Buffer.from(buf.toString('utf8').replace(/\r\n/g, '\n'))
-    : buf;
+const norm = (buf, rel) => {
+  if (!/\.(js|css|html?|webmanifest|json|txt|svg)$/.test(rel)) return buf;
+  let s = buf.toString('utf8').replace(/\r\n/g, '\n');
+  // index.html 的构建版本由 CI 部署时写成时间戳（与 sw.js CACHE 同源），两边统一抹成占位符再比哈希
+  if (/\.html?$/.test(rel) || rel === '/') {
+    s = s.replace(/<meta name="app-version" content="[^"]*">/, '<meta name="app-version" content="__BUILD__">');
+  }
+  return Buffer.from(s);
+};
 
 let bad = 0;
 for (const { rel, abs } of files) {

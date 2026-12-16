@@ -4,6 +4,21 @@
 
 ---
 
+## 2026-12-16 · 阅读器交互打磨 + 审计修复（待发布）
+
+| 项 | 内容 |
+|---|---|
+| 电脑端 Aa 面板 | 「触屏轻点翻页」行加 `pp-row-tap`：纯鼠标设备默认隐藏（`any-pointer: coarse` 才显示，带触摸屏的笔记本/平板二合一照常可见），不再出现鼠标点击无效的开关；桌面实测 6 行（字号/行距/亮屏/字体/版心/背景） |
+| 键盘快捷键 | `←/→` 改为翻上一屏/下一屏；`Shift+←/→` 与 `[` / `]` 换上一章/下一章；`?` 或「更多 → 键盘快捷键」打开说明浮层，`Esc` / 点外部 / 系统返回均可关闭，浮层打开时点正文不会误翻页；手机更多菜单隐藏该入口 |
+| 手机沉浸阅读 | Aa 面板新增「沉浸 · 隐藏上下工具栏」开关（仅 `<900px` 显示）：开启后隐藏顶/底栏，正文区撑满视口并保留安全区，右下角常驻「退出沉浸」按钮；偏好存 `rn_read_pref.zen`；`Esc` 与系统返回键先退出沉浸；切换时按章内比例锚定并重新吸附整行分页 |
+| SW 更新提示 | `main.js` 监听 `controllerchange` / `updatefound`：仅已有旧 SW 的场景弹顶部「新版本已就绪 · 立即刷新 / ✕」提示条，不自动刷新（避免打断阅读/输入）；首次安装不提示 |
+| 构建版本 | `index.html` 新增 `<meta name="app-version" content="dev">`，CI 部署时复用 SW 时间戳写入；`reader.js`「更多」菜单底部按 `YYYY-MM-DD HH:mm` 展示（本地 dev 显示「版本 开发预览」）；`verify-deploy` 比对 index.html 前归一化该行；`sw.js` 本地占位 `v32` → `v33` |
+| 审计修复 | ① 更多菜单打开时点底部留白关菜单不再顺带翻页（收窄留白转发统一进主点击委托，删独立 root click 监听）；② 切主题/开关触屏翻页不再清掉当前页底部收窄（`applyPref` 只在字号/行距/字体/版心签名变化时 `resetPageLayout`）；③ 改字号/行距/版心后按比例落点吸附整行（`restoreReadingAnchor`、滑杆松手、换章恢复统一 `snapViewportToLines`）；④ `curRatio` 按未收窄视口高算比例；⑤ 删 `renderChapter` 第二次 `resetPageLayout` 与 `renderWidthChoices` 重复状态写入；⑥ 彻底删除书时顺手清理存量旧状态副档 `meta/sec/st/<id>.json`；⑦ 补 L4/L5 注释，修正 `opds.js::onShelfSafe` 与 `apiBookMeta` 差异说明 |
+| 实测 | 桌面 1280×800：Aa 面板 6 行（翻页行 `display:none`、版心窄/标准/宽可见）、`?` 打开 360×274 说明浮层、`Esc` 关闭；`ArrowRight` 翻页/章末跨章、`Shift+ArrowRight` 换章；手机 390×780 触屏：Aa 面板可见「翻页/沉浸」行、版心隐藏；开启沉浸后顶/底栏 `display:none`、正文高度 690→780、退出按钮显示，退出后恢复 44/46 栏高且偏好落盘 `false`；`npm test` 时 SW 提示条结构/事件静态断言通过 |
+| 测试 | 新增 `audit-fix-2026-12-16.test.mjs`（7 项）、`reader-polish-2026-12-16.test.mjs`（6 项），`reader-page-2026-12-16` 更新 root 转发断言；全量 808 项中 804 通过（4 项 deploy-precheck 为 Windows 无 bash 既有限制）；`npm run check` 六段全绿（126 文件 / 25 / 26 / 10 原语 / WR_RULES 5 条 / SHELL 清单） |
+
+---
+
 ## 2026-12-16 · 阅读器双端优化 + 触屏整行翻页 + 代码审计修复（已发布）
 
 | 项 | 内容 |

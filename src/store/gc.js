@@ -13,6 +13,11 @@ import { parseTrash, updateTrash, readTrash, indexHasStrict } from './shard.js';
 
 /* ---------------- 回收站惰性清理 / 彻底删除（分批，尊重 50 子请求预算） ---------------- */
 
+/** 旧版状态副档 key（v1.1.x 及以前随建书/更新/发布写过，只写不读，2026-12-16 已删除写入点）。
+ *  不再新写，但存量书的副档对象还留在 R2（meta/sec/ 前缀又被 diag 排除，永远不会被扫出来），
+ *  彻底删除时顺手清掉。不存在时 delete 是幂等空操作，代价 1 次子请求。 */
+const legacyStatusKey = (id) => `meta/sec/st/${id}.json`;
+
 /**
  * 清掉索引备份里已彻底删除的书摘要。
  *
@@ -185,7 +190,12 @@ async function purgeOnce(store, id, maxDel = PURGE_BATCH) {
     entry = { ...entry, purge: left, ...(nextCursor ? { purgeCursor: nextCursor } : {}) };
   } else {
     done = true;
-    await Promise.all([store.delete(KEY.raw(id)), store.delete(KEY.book(id)), store.delete(KEY.progress(id))]);
+    await Promise.all([
+      store.delete(KEY.raw(id)),
+      store.delete(KEY.book(id)),
+      store.delete(KEY.progress(id)),
+      store.delete(legacyStatusKey(id)), // 存量副档清理（新版不再写；见函数注释）
+    ]);
     // 索引 .bak 是软删时的“删前快照”，不是正文；彻底删除后清掉其中的书目摘要，避免
     // 标题/作者/标签在备份里长期残留。尽力而为，失败不阻断已经完成的正文删除。
     await scrubIndexBackup(store, id).catch(() => {});

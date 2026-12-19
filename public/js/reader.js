@@ -30,6 +30,7 @@ let tocQuery = ''; // 移动抽屉搜索词；空串＝正常分页目录
 let progressRaf = 0; // 章内滚动时合并进度线重绘
 let progressPaintKey = ''; // 只在章号/总章数变化时更新 aria，滚动只改填充宽度
 let progressTextKey = ''; // 底栏「第 x/y 章 · 本章 n%」只在文案变化时写（按整数百分比节流）
+let helpReturnFocus = null; // 快捷键说明浮层的焦点宿主：关闭时还回去
 
 const state = {
   book: null,
@@ -160,8 +161,10 @@ export function bindReader(root, navCb, openedCb = null) {
       setWidth(rw.dataset.rw);
       return;
     }
-    // 快捷键说明开着时，点浮层外任意处先收起它（按钮本身的动作照常执行）
-    if (els.help && !els.help.classList.contains('hidden') && !(e.target.closest && e.target.closest('#readHelp'))) {
+    // 快捷键说明开着时，点浮层外任意处先收起它（按钮本身的动作照常执行）。
+    // 注意：target === root（整行分页底部露出的留白）必须留给下面的 onTapPage 统一处理 ——
+    // 这里先 closeHelp 会让 onTapPage 的 hadLayer 变成 false，变成「关帮助 + 顺手翻一屏」。
+    if (els.help && !els.help.classList.contains('hidden') && e.target !== els.root && !(e.target.closest && e.target.closest('#readHelp'))) {
       closeHelp();
     }
     const btn = e.target.closest('[data-act]');
@@ -289,6 +292,27 @@ export function bindReader(root, navCb, openedCb = null) {
     page(back ? -1 : 1);
   };
   els.scroll.addEventListener('click', onTapPage);
+  // 快捷键说明是 aria-modal 浮层：Tab 只在浮层内循环，别落回背后的工具栏/正文。
+  if (els.help) {
+    els.help.addEventListener('keydown', (e) => {
+      if (e.key !== 'Tab') return;
+      const focusables = Array.from(els.help.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'))
+        .filter((el) => !el.disabled);
+      if (!focusables.length) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (!els.help.contains(document.activeElement)) {
+        e.preventDefault();
+        first.focus();
+      } else if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    });
+  }
   // 收窄后底部留白（target === #view-read）的转发在 bindReader 开头的主点击委托里
   // 统一走 onTapPage（与正文点击同一条路径、同一份 hadLayer 判定）。
   els.scroll.addEventListener('scroll', onScroll);
@@ -1118,7 +1142,8 @@ function applyPref() {
   root.classList.toggle('read-zen', zen);
   if (appliedTheme !== state.pref.theme) {
     appliedTheme = state.pref.theme;
-    renderPrefPanel();
+    // 切主题只重建背景色块：字体/版心按钮不受影响，避免每次点色块都无谓重建整块设置面板。
+    renderThemeChoices();
   }
   // 只有真正改排版的设置（字号 / 行距 / 字体 / 版心）才复位整行分页。切主题、开关触屏翻页 /
   // 保持亮屏都不改布局：无条件复位会把当前页的底部收窄清掉，页底重新露出半截行，要等下次
@@ -1252,11 +1277,9 @@ function setWidth(key) {
 }
 
 /* 阅读设置面板：重建背景色块与字体按钮（字号/行距数字由 applyPref 无条件同步，见该函数注释） */
-function renderPrefPanel() {
-  if (!els.ppFs || !els.ppLh || !els.ppThemes) return;
+function renderThemeChoices() {
+  if (!els.ppThemes) return;
   const cur = state.pref.theme;
-  renderFontChoices();
-  renderWidthChoices();
   els.ppThemes.innerHTML = '';
   for (const t of THEMES) {
     const b = document.createElement('button');
@@ -1268,6 +1291,13 @@ function renderPrefPanel() {
     b.style.color = t.fg;
     els.ppThemes.appendChild(b);
   }
+}
+
+function renderPrefPanel() {
+  if (!els.ppFs || !els.ppLh || !els.ppThemes) return;
+  renderFontChoices();
+  renderWidthChoices();
+  renderThemeChoices();
 }
 
 function togglePref() {
@@ -1315,14 +1345,31 @@ function toggleHelp() {
     closePref();
     closeMore();
     closeToc();
+    const ae = document.activeElement;
+    // 从「更多」菜单点进来时菜单已被收起，触发按钮不可见 → 退到更多按钮，关闭时焦点不丢。
+    helpReturnFocus = ae && ae !== document.body && ae.offsetParent !== null ? ae : (els.moreBtn || null);
     els.help.classList.remove('hidden');
+    const closeBtn = els.help.querySelector('[data-act="helpClose"]');
+    if (closeBtn) closeBtn.focus();
   } else {
     closeHelp();
   }
 }
 
 function closeHelp() {
-  if (els.help) els.help.classList.add('hidden');
+  if (!els.help || els.help.classList.contains('hidden')) return;
+  const hadFocus = els.help.contains(document.activeElement);
+  els.help.classList.add('hidden');
+  const back = helpReturnFocus;
+  helpReturnFocus = null;
+  // 只有焦点还在浮层内时才归还，避免抢走用户刚点击的其它控件/正文焦点。
+  if (hadFocus && back && back.isConnected && typeof back.focus === 'function') {
+    try {
+      back.focus();
+    } catch {
+      /* 元素不可聚焦：忽略 */
+    }
+  }
 }
 
 /** 「更多」菜单里的构建版本：meta[name="app-version"] 由 CI 部署时写成时间戳

@@ -720,6 +720,9 @@ li.pv-add .pv-btn { width: 100%; text-align: center; color: var(--accent); borde
   top: env(safe-area-inset-top);
   bottom: env(safe-area-inset-bottom);
 }
+/* 退出按钮固定悬浮在右下角（14px + 36px 高）：正文底部留 68px，最后一行/章末按钮可滚到按钮上方，
+   不再被遮住（#readScroll 的 bottom 已扣掉安全区，按钮相对滚动区底只占 50px）。 */
+#view-read.read-zen #readArt { padding-bottom: 68px; }
 #zenExit {
   position: fixed; right: 12px; bottom: calc(14px + env(safe-area-inset-bottom));
   z-index: var(--z-float);

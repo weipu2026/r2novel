@@ -12,10 +12,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 
 const YAML = new URL('../.github/workflows/deploy.yml', import.meta.url);
 const MARK = '__PRE_DEPLOY__';
+
+// 预检脚本是 POSIX shell（CI 跑在 Linux）：本机（如 Windows）没有可用 bash 时跳过，
+// 不把 ENOENT 伪装成「判据失败」；有 bash 的环境（Linux CI / Git Bash）照常真跑。
+const bashProbe = spawnSync('bash', ['-c', 'true'], { stdio: 'ignore' });
+const NO_BASH = bashProbe.error || bashProbe.status !== 0
+  ? '本机无可用 bash（deploy-precheck 依赖 POSIX shell；Linux CI 会执行）'
+  : false;
 
 /** 从 deploy.yml 抠出「部署前 secret 预检」的 for 循环（提取锚：for s in ADMIN_PASSWORD SESSION_SECRET） */
 function extractPrecheck() {
@@ -49,38 +56,38 @@ function runPrecheck({ out, rc }) {
   }
 }
 
-test('预检：Worker 尚不存在（首部署）→ 必须放行，且不得被后续 secret 检查拦下', () => {
+test('预检：Worker 尚不存在（首部署）→ 必须放行，且不得被后续 secret 检查拦下', { skip: NO_BASH }, () => {
   const r = runPrecheck({ out: 'X [ERROR] A worker with that name was not found. [code: 10007]', rc: 1 });
   assert.equal(r.code, 0, '首部署必须放行：否则「要先部署才有 Worker、要先有 Worker 才肯部署」永久死锁');
   assert.match(r.stdout, /跳过 secret 预检/, '应给出可辨认的放行说明');
   assert.match(r.stdout, new RegExp(MARK), '★ 必须真的走到部署那一步（2026-10-16 缺陷：放行后又 exit 1）');
 });
 
-test('预检：首部署的另一种文案（错误码 10007 / does not exist）也要认得', () => {
+test('预检：首部署的另一种文案（错误码 10007 / does not exist）也要认得', { skip: NO_BASH }, () => {
   const a = runPrecheck({ out: 'Error: Worker does not exist [code: 10007]', rc: 1 });
   assert.equal(a.code, 0, '错误码 10007 就是「Worker 不存在」，必须放行');
   assert.match(a.stdout, new RegExp(MARK));
 });
 
-test('预检：其他查询失败（Token/网络）→ 必须 fail loud，不得静默跳过', () => {
+test('预检：其他查询失败（Token/网络）→ 必须 fail loud，不得静默跳过', { skip: NO_BASH }, () => {
   const r = runPrecheck({ out: 'X [ERROR] Authentication error [code: 10000]', rc: 1 });
   assert.notEqual(r.code, 0, '非「Worker 不存在」的查询失败必须拒绝部署（否则用错 Token 也照样往下走）');
   assert.doesNotMatch(r.stdout, new RegExp(MARK), '不得继续往下走');
 });
 
-test('预检：secret 齐全 → 放行', () => {
+test('预检：secret 齐全 → 放行', { skip: NO_BASH }, () => {
   const r = runPrecheck({ out: 'ADMIN_PASSWORD\nSESSION_SECRET', rc: 0 });
   assert.equal(r.code, 0);
   assert.match(r.stdout, new RegExp(MARK));
 });
 
-test('预检：缺 SESSION_SECRET → 必须拒绝部署', () => {
+test('预检：缺 SESSION_SECRET → 必须拒绝部署', { skip: NO_BASH }, () => {
   const r = runPrecheck({ out: 'ADMIN_PASSWORD', rc: 0 });
   assert.notEqual(r.code, 0, '缺 secret 时上线 = 站点无法登录（2026-10-06 审计 P1 的原始动机）');
   assert.doesNotMatch(r.stdout, new RegExp(MARK));
 });
 
-test('预检：判据本身有判别力（mock 输出必须真的参与判定）', () => {
+test('预检：判据本身有判别力（mock 输出必须真的参与判定）', { skip: NO_BASH }, () => {
   // 反向自检：把「齐全」的输出喂进去却报缺 secret，说明判据没在看 mock → 前面几条会假绿
   const a = runPrecheck({ out: 'ADMIN_PASSWORD SESSION_SECRET', rc: 0 });
   const b = runPrecheck({ out: 'none', rc: 0 });

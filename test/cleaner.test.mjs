@@ -360,6 +360,65 @@ test('分章：冒号分隔的标题不被吞（第一章：新的开始）', ()
   assert.equal(r.chapters[1].title, '第二章：风暴来临');
 });
 
+test('分章：冒号标题含逗号/句号/长标题仍完整保留（不降级成只剩「第一章」）', () => {
+  const t1 = '第一章：初入江湖，偶遇高人指点迷津，从此踏上修仙之路';
+  const t2 = '第二章：xxxx。';
+  const t3 = '第三章：A、B、C、D、E、F、G、H、I、J';
+  const text = `${t1}\n正文甲。\n${t2}\n正文乙。\n${t3}\n正文丙。`;
+  const r = splitChapters(text, {});
+  assert.deepEqual(r.chapters.map((c) => c.title), [t1, t2, t3]);
+  assert.ok(r.chapters.every((c) => c.content.startsWith('正文')), '标题副文不应落进正文');
+  assert.ok(!r.chapters[0].content.startsWith('：'), '正文不得残留裸冒号');
+});
+
+test('分章：冒号后超长同行正文不被误吞为标题（反向对照）', () => {
+  const inline = '长'.repeat(130);
+  const text = `第一章：${inline}\n后续正文。\n第二章：短标题\n正文乙。`;
+  const r = splitChapters(text, {});
+  assert.equal(r.chapters[0].title, '第一章');
+  assert.ok(r.chapters[0].content.startsWith(inline), '超长同行内容应归正文');
+  assert.ok(!r.chapters[0].content.startsWith('：'), '正文不得残留裸冒号');
+  assert.equal(r.chapters[1].title, '第二章：短标题');
+});
+
+test('分章：顿号/间隔号分隔的标题不额外插空格（第一章、起点 / 第一章·起点）', () => {
+  const text = '第一章、起点\n正文甲。\n第二章·终点\n正文乙。';
+  const r = splitChapters(text, {});
+  assert.deepEqual(r.chapters.map((c) => c.title), ['第一章、起点', '第二章·终点']);
+});
+
+test('分章：章标后接引号/书名号/括号的标题仍识别（第一章「开端」等）', () => {
+  const t1 = '第一章「开端」\n正文甲。\n第二章「初入江湖，偶遇高人指点迷津，从此踏上修仙之路」\n正文乙。';
+  const r1 = splitChapters(t1, {});
+  assert.equal(r1.detected, 'cn');
+  assert.deepEqual(r1.chapters.map((c) => c.title), [
+    '第一章「开端」',
+    '第二章「初入江湖，偶遇高人指点迷津，从此踏上修仙之路」',
+  ]);
+  for (const [a, b] of [['（开端）', '（风暴）'], ['《开端》', '《风暴》'], ['“开端”', '“风暴”']]) {
+    const r = splitChapters(`第一章${a}\n正文。\n第二章${b}\n正文。`, {});
+    assert.equal(r.detected, 'cn');
+    assert.deepEqual(r.chapters.map((c) => c.title), [`第一章${a}`, `第二章${b}`]);
+  }
+});
+
+test('分章：正文里「第一章是这么说的…」不被误判成章标行', () => {
+  const text =
+    '第一章 开端\n正文甲。\n第二章是这么说的，牛顿吃苹果\n正文乙。\n第三章 终局\n正文丙。';
+  const r = splitChapters(text, {});
+  assert.equal(r.detected, 'cn');
+  assert.deepEqual(r.chapters.map((c) => c.title), ['第一章 开端', '第三章 终局']);
+  assert.ok(r.chapters[0].content.includes('第二章是这么说的，牛顿吃苹果'), '句子应留在上一章正文里');
+  assert.ok(r.chapters[0].content.includes('正文乙'));
+});
+
+test('分章：章标后无分隔符的散文式续写（「第二章说到…」）不当标题', () => {
+  const t1 = '第一章 开端\n正文甲。\n第二章说到这件事，大家都沉默了。\n正文乙。\n第三章 终局\n正文丙。';
+  const r1 = splitChapters(t1, {});
+  assert.deepEqual(r1.chapters.map((c) => c.title), ['第一章 开端', '第三章 终局']);
+  assert.ok(r1.chapters[0].content.includes('第二章说到这件事，大家都沉默了。'));
+});
+
 test('分章：无标题章不误抓正文首行', () => {
   const text = '\n第二章\n这里是正文第一句，继续说下去。\n第三章\n另一段正文。';
   const r = splitChapters(text, {});

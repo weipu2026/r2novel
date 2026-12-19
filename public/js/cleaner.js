@@ -638,6 +638,14 @@ export function cleanText(raw, opts = {}) {
  * L3：全角数字与〇原先一律不识别 → 整本一章兜底。 */
 const CH_NUM = '[0-9\\uFF10-\\uFF19零〇一二三四五六七八九十百千万两]';
 
+/* 章标题显式分隔符：章标边界与「是否带显式分隔符」共用一份字符源，
+ * 避免两处各抄一套导致「加了引号但检测器不认 / 反之」的漂移。 */
+const TITLE_SEP_SRC = ':：∶︰\\-—–~～·、.．「『“”"\'《〈（(【';
+
+/* 章标后必须出现的边界（行尾 / 空白 / 显式分隔符）：
+ * 否则正文里的普通句子「第一章是这么说的，牛顿吃苹果」会被误判成章标行并切出一章。 */
+const CH_BOUND = '(?=$|[\\s' + TITLE_SEP_SRC + '])';
+
 /* 标记内部的水平空白统一用 [^\S\n]（\s 去掉换行）：\s 能跨行，标记后的 \s*(.*) 会把
  * 下一行「第二章 …」整行吞进上一章标题，且 re.lastIndex 越过第二章标记行 —— 该章从此
  * 不再是切分点、正文并入上一章（2026-10-01 审计实锤）。标记前的 (?:^|\n)\s* 保留 \s*：
@@ -649,12 +657,12 @@ const CH_NUM = '[0-9\\uFF10-\\uFF19零〇一二三四五六七八九十百千万
  * 「第X回」的书 cn 与 cn_hui 计数相同，cn 在前会把 detected 误报成「第X章」（切分点
  * 相同、仅上报标签失真，但会误导用户以为规则选错）。 */
 const DETECTORS = [
-  { id: 'cn_hui', label: '第X回', src: '(?:^|\\n)\\s*(?:#+\\s*)?(第[^\\S\\n]*' + CH_NUM + '+[^\\S\\n]*回)[^\\S\\n]*(.*)' },
-  { id: 'cn_jie', label: '第X节', src: '(?:^|\\n)\\s*(?:#+\\s*)?(第[^\\S\\n]*' + CH_NUM + '+[^\\S\\n]*节)[^\\S\\n]*(.*)' },
-  { id: 'cn_juan', label: '第X卷', src: '(?:^|\\n)\\s*(?:#+\\s*)?(第[^\\S\\n]*' + CH_NUM + '+[^\\S\\n]*卷)[^\\S\\n]*(.*)' },
-  { id: 'cn', label: '第X章', src: '(?:^|\\n)\\s*(?:#+\\s*)?(第[^\\S\\n]*' + CH_NUM + '+[^\\S\\n]*[章回节卷])[^\\S\\n]*(.*)' },
-  { id: 'en', label: 'Chapter X', flags: 'i', src: '(?:^|\\n)\\s*(chapter[^\\S\\n]+[0-9ivxlcdm]+)[^\\S\\n]*(.*)' },
-  { id: 'vol', label: '卷X', src: '(?:^|\\n)\\s*(卷[^\\S\\n]*' + CH_NUM + '+)[^\\S\\n]*(.*)' },
+  { id: 'cn_hui', label: '第X回', src: '(?:^|\\n)\\s*(?:#+\\s*)?(第[^\\S\\n]*' + CH_NUM + '+[^\\S\\n]*回)' + CH_BOUND + '[^\\S\\n]*(.*)' },
+  { id: 'cn_jie', label: '第X节', src: '(?:^|\\n)\\s*(?:#+\\s*)?(第[^\\S\\n]*' + CH_NUM + '+[^\\S\\n]*节)' + CH_BOUND + '[^\\S\\n]*(.*)' },
+  { id: 'cn_juan', label: '第X卷', src: '(?:^|\\n)\\s*(?:#+\\s*)?(第[^\\S\\n]*' + CH_NUM + '+[^\\S\\n]*卷)' + CH_BOUND + '[^\\S\\n]*(.*)' },
+  { id: 'cn', label: '第X章', src: '(?:^|\\n)\\s*(?:#+\\s*)?(第[^\\S\\n]*' + CH_NUM + '+[^\\S\\n]*[章回节卷])' + CH_BOUND + '[^\\S\\n]*(.*)' },
+  { id: 'en', label: 'Chapter X', flags: 'i', src: '(?:^|\\n)\\s*(chapter[^\\S\\n]+[0-9ivxlcdm]+)' + CH_BOUND + '[^\\S\\n]*(.*)' },
+  { id: 'vol', label: '卷X', src: '(?:^|\\n)\\s*(卷[^\\S\\n]*' + CH_NUM + '+)' + CH_BOUND + '[^\\S\\n]*(.*)' },
 ];
 
 const DETECT_PREFIX = 5000000;
@@ -718,8 +726,15 @@ function detectBest(text) {
  *     （「风起云涌，少年踏上修仙路」12 字、「魔宫建立，十二个时辰之后现身」14 字）。
  * 与旧判据的差异只在两处放宽（放行 ？！… 、逗号阈值 12→16）与一处收紧（「。」一律拒），
  * 因此既修掉降级，又不放过「第一章 他推开门，走了进去。」这类紧贴正文的写法。 */
+const TITLE_SEP_RE = new RegExp('^[\\s' + TITLE_SEP_SRC + ']');
+
 function isLikelyTitle(s) {
   if (!s) return false;
+  // 显式分隔符开头（「第一章：xxx」「第1章 - xxx」）：说明作者已把标记与章节名隔开，
+  // 整行按标题收（允许内含逗号/句号/长标题）。旧逻辑套用正文句判据会把
+  // 「第一章：初入江湖，偶遇高人…」这类标题降级成只有「第一章」，冒号与标题被塞进正文。
+  // 上限与入库标题长度一致（120），超长多半是标题与正文粘在同一行，仍判正文。
+  if (TITLE_SEP_RE.test(s)) return s.length <= 120;
   if (s.length > 40) return false;
   if (s.includes('。')) return false;
   if (/[，,、；;]/.test(s) && s.length > 16) return false;
@@ -819,13 +834,14 @@ export function splitChapters(text, opts = {}) {
     let title;
     let body;
     if (isLikelyTitle(rest)) {
-      const sep = /^[\s:：\-—]/.test(rest) ? '' : ' ';
+      const sep = TITLE_SEP_RE.test(rest) ? '' : ' ';
       title = (m[1] || '').trim() + (rest ? sep + rest : '');
       title = title.replace(/[\s:：\-—]+$/, '');
       body = '';
     } else {
       title = (m[1] || '').trim();
-      body = rest;
+      // 降级为正文时去掉开头的分隔符（「第一章：正文…」→ 正文不以裸冒号开头）
+      body = rest.replace(/^[\s:：]+/, '');
     }
     if (!first) {
       preamble = raw.slice(0, m.index).trim();
